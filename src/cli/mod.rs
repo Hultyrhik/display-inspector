@@ -223,8 +223,9 @@ fn run_non_interactive(
     lang: Language,
     log_buffer: &DebugLogBuffer,
 ) -> ExitCode {
+    let discovered = discover_displays();
     let target = build_connection_target(cli.display.as_deref(), cli.xauthority.as_deref());
-    if let Some(warn) = ssh_forward_warning(&discover_displays()) {
+    if let Some(warn) = ssh_forward_warning(&discovered) {
         let _ = write_stderr_safe(&format!("WARNING: {warn}\n"));
     }
 
@@ -245,6 +246,25 @@ fn run_non_interactive(
                 }
                 let _ = write_stdout_safe(&out);
                 return ExitCode::SUCCESS;
+            }
+            if cli.display.is_none() {
+                if discovered.is_empty() {
+                    let _ = write_stderr_safe(
+                        "Active displays: 0\n\
+                         Checked: $DISPLAY, $WAYLAND_DISPLAY, /tmp/.X11-unix/\n\
+                         Hints:\n\
+                           - Check desktop service: systemctl status display-manager (or xrdp)\n\
+                           - For headless testing: xvfb-run -a display-inspector --once\n\n",
+                    );
+                } else if discovered.len() > 1 {
+                    let mut msg = format!(
+                        "Multiple displays detected ({}). Specify one with -D/--display:\n",
+                        discovered.len()
+                    );
+                    msg.push_str(&format_display_table(&discovered));
+                    let _ = write_stderr_safe(&msg);
+                    return ExitCode::from(2);
+                }
             }
             let report = err.to_report(lang);
             let _ = write_stderr_safe(&report.format_human(lang, cli.debug));

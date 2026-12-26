@@ -2068,6 +2068,7 @@ mod tests {
             resource_id_base: 0x0100_0000,
             resource_id_mask: 0x001f_ffff,
             extensions: ExtensionCapabilities::default(),
+            monitor_summary: None,
             timestamp: "2026-12-26 12:00:00".to_owned(),
             poll_duration_ms: 2,
             warnings: Vec::new(),

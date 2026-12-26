@@ -118,14 +118,19 @@ pub fn write_client_list_once(
     }
 
     if opts.debug {
+        let monitors_label = snapshot
+            .server
+            .monitor_summary
+            .map_or_else(|| "N/A".to_owned(), |m| m.compact_label());
         let ext_line = format!(
-            "--- Server Extensions ---\n  XRes: {:?} | RECORD: {} | RandR: {} | SHM: {} | XFixes: {} | Render: {}",
+            "--- Server Extensions ---\n  XRes: {:?} | RECORD: {} | RandR: {} | SHM: {} | XFixes: {} | Render: {}\n  Monitors (RandR Current): {}",
             snapshot.server.extensions.xres_version,
             snapshot.server.extensions.has_record,
             snapshot.server.extensions.has_randr,
             snapshot.server.extensions.has_shm,
             snapshot.server.extensions.has_xfixes,
             snapshot.server.extensions.has_render,
+            monitors_label,
         );
         if !writeln_pipe_safe(writer, &ext_line)? {
             return Ok(false);
@@ -585,6 +590,7 @@ mod tests {
             resource_id_base: 0x0100_0000,
             resource_id_mask: 0x001f_ffff,
             extensions: ExtensionCapabilities::default(),
+            monitor_summary: None,
             timestamp: "2026-12-26 12:00:00".to_owned(),
             poll_duration_ms: 3,
             warnings: Vec::new(),

@@ -107,8 +107,8 @@ pub use logging::{
 pub use model::{
     format_client_id, signed_diff, AppDetailedSnapshot, AppResourceSummary, ClientListSnapshot,
     ConnectionTarget, ContainerKind, DisplayServerInfo, DisplayServerKind, ExtensionCapabilities,
-    LeakStatus, PidSource, ProcessIdentity, ProcessStatus, ResourceBreakdownRow, ResourceKind,
-    TraceSummary, WindowInfo, DEFAULT_IO_TIMEOUT,
+    LeakStatus, MonitorOutputSummary, PidSource, ProcessIdentity, ProcessStatus,
+    ResourceBreakdownRow, ResourceKind, TraceSummary, WindowInfo, DEFAULT_IO_TIMEOUT,
 };
 pub use procfs::{
     detect_container, is_kernel_thread, load_display_unix_socket_inodes, local_hostname,

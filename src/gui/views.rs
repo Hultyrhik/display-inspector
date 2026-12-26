@@ -5099,15 +5099,19 @@ fn draw_process_debug_drawer(
                 }
             }
             if let Some(ref srv) = state.last_server_info {
+                let monitors_label = srv
+                    .monitor_summary
+                    .map_or_else(|| "N/A".to_owned(), |m| m.compact_label());
                 ui.label(
                     RichText::new(format!(
-                        "XRes: {:?} | poll: {} ms | RECORD: {} | RandR: {} | SHM: {} | XFixes: {}",
+                        "XRes: {:?} | poll: {} ms | RECORD: {} | RandR: {} | SHM: {} | XFixes: {} | Monitors: {}",
                         srv.extensions.xres_version,
                         srv.poll_duration_ms,
                         srv.extensions.has_record,
                         srv.extensions.has_randr,
                         srv.extensions.has_shm,
-                        srv.extensions.has_xfixes
+                        srv.extensions.has_xfixes,
+                        monitors_label,
                     ))
                     .monospace()
                     .small()
@@ -5686,6 +5690,7 @@ mod layout_tests {
                 resource_id_base: 0x0020_0000,
                 resource_id_mask: 0x001f_ffff,
                 extensions: ExtensionCapabilities::default(),
+                monitor_summary: None,
                 timestamp: "2026-12-27 01:45:00".to_owned(),
                 poll_duration_ms: 1,
                 warnings: Vec::new(),

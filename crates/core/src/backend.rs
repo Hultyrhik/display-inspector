@@ -18,6 +18,7 @@ use rustix::event::{poll as rustix_poll, PollFd, PollFlags, Timespec};
 use rustix::io::Errno;
 use x11rb::connection::Connection;
 use x11rb::errors::{ConnectError, ConnectionError, ReplyError};
+use x11rb::protocol::randr::{self, ConnectionExt as _};
 use x11rb::protocol::res::{
     self, Client as XResClient, ClientIdMask, ClientIdSpec, ConnectionExt as _, ResourceIdSpec,
 };
@@ -42,8 +43,8 @@ use crate::leak::LeakDetector;
 use crate::logging::current_timestamp_utc;
 use crate::model::{
     AppDetailedSnapshot, AppResourceSummary, ClientListSnapshot, ConnectionTarget, ContainerKind,
-    DisplayServerInfo, DisplayServerKind, ExtensionCapabilities, LeakStatus, PidSource,
-    ProcessStatus, ResourceBreakdownRow, ResourceKind, WindowInfo,
+    DisplayServerInfo, DisplayServerKind, ExtensionCapabilities, LeakStatus, MonitorOutputSummary,
+    PidSource, ProcessStatus, ResourceBreakdownRow, ResourceKind, WindowInfo,
 };
 use crate::procfs::{
     load_display_unix_socket_inodes, local_hostname, probe_process, resolve_app_name,
@@ -596,6 +597,86 @@ impl X11Backend {
         u64::try_from(self.target.io_timeout.as_millis()).unwrap_or(u64::MAX)
     }
 
+    fn query_monitor_summary_randr_current(&self) -> MonitorOutputSummary {
+        if !self.extensions.has_randr {
+            return MonitorOutputSummary {
+                randr_available: false,
+                ..MonitorOutputSummary::default()
+            };
+        }
+        // Strictly use GetScreenResourcesCurrent (never GetScreenResources) to avoid
+        // slow DDC/I2C EDID re-probing and screen micro-freezes.
+        let Ok(res_cookie) = self
+            .conn
+            .randr_get_screen_resources_current(self.root_window)
+        else {
+            return MonitorOutputSummary {
+                randr_available: false,
+                ..MonitorOutputSummary::default()
+            };
+        };
+        let Ok(resources) = res_cookie.reply() else {
+            return MonitorOutputSummary {
+                randr_available: false,
+                ..MonitorOutputSummary::default()
+            };
+        };
+
+        let mut output_cookies = Vec::with_capacity(resources.outputs.len());
+        for &output in &resources.outputs {
+            if let Ok(cookie) = self
+                .conn
+                .randr_get_output_info(output, resources.config_timestamp)
+            {
+                output_cookies.push(cookie);
+            }
+        }
+        let mut crtc_cookies = Vec::with_capacity(resources.crtcs.len());
+        for &crtc in &resources.crtcs {
+            if let Ok(cookie) = self
+                .conn
+                .randr_get_crtc_info(crtc, resources.config_timestamp)
+            {
+                crtc_cookies.push(cookie);
+            }
+        }
+        let _ = self.conn.flush();
+
+        let mut connected_outputs = 0u16;
+        let mut disconnected_outputs = 0u16;
+        for cookie in output_cookies {
+            if let Ok(info) = cookie.reply() {
+                match info.connection {
+                    randr::Connection::CONNECTED => {
+                        connected_outputs = connected_outputs.saturating_add(1);
+                    }
+                    randr::Connection::DISCONNECTED => {
+                        disconnected_outputs = disconnected_outputs.saturating_add(1);
+                    }
+                    _ => {}
+                }
+            }
+        }
+
+        let mut active_crtcs = 0u16;
+        for cookie in crtc_cookies {
+            if let Ok(info) = cookie.reply() {
+                if info.mode != 0 && info.width > 0 && info.height > 0 {
+                    active_crtcs = active_crtcs.saturating_add(1);
+                }
+            }
+        }
+
+        let dpms_sleeping = connected_outputs > 0 && active_crtcs == 0;
+        MonitorOutputSummary {
+            randr_available: true,
+            connected_outputs,
+            active_crtcs,
+            disconnected_outputs,
+            dpms_sleeping,
+        }
+    }
+
     fn build_server_info(&self, poll_duration_ms: u64, warnings: Vec<String>) -> DisplayServerInfo {
         let setup = self.conn.setup();
         let display = self
@@ -608,6 +689,7 @@ impl X11Backend {
         let xdg_current_desktop = env::var("XDG_CURRENT_DESKTOP")
             .ok()
             .filter(|v| !v.is_empty());
+        let monitor_summary = Some(self.query_monitor_summary_randr_current());
 
         DisplayServerInfo {
             kind: self.server_kind,
@@ -622,6 +704,7 @@ impl X11Backend {
             resource_id_base: setup.resource_id_base,
             resource_id_mask: setup.resource_id_mask,
             extensions: self.extensions,
+            monitor_summary,
             timestamp: current_timestamp_utc(),
             poll_duration_ms,
             warnings,

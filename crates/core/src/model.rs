@@ -115,6 +115,36 @@ impl ExtensionCapabilities {
     }
 }
 
+/// Non-blocking RandR (`GetScreenResourcesCurrent`) summary of connected/active monitors.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub struct MonitorOutputSummary {
+    pub randr_available: bool,
+    pub connected_outputs: u16,
+    pub active_crtcs: u16,
+    pub disconnected_outputs: u16,
+    /// True when connected outputs exist but none have an active CRTC (e.g. DPMS off or lid closed).
+    pub dpms_sleeping: bool,
+}
+
+impl MonitorOutputSummary {
+    /// Returns a compact diagnostic summary string for debug panels and reports.
+    #[must_use]
+    pub fn compact_label(self) -> String {
+        if !self.randr_available {
+            return "RandR N/A".to_owned();
+        }
+        let sleep_tag = if self.dpms_sleeping {
+            " (DPMS/sleep)"
+        } else {
+            ""
+        };
+        format!(
+            "{} connected, {} active, {} disconnected{sleep_tag}",
+            self.connected_outputs, self.active_crtcs, self.disconnected_outputs
+        )
+    }
+}
+
 /// Metadata and health status of the inspected display server at a snapshot instant.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct DisplayServerInfo {
@@ -131,6 +161,8 @@ pub struct DisplayServerInfo {
     pub resource_id_base: u32,
     pub resource_id_mask: u32,
     pub extensions: ExtensionCapabilities,
+    /// Non-blocking monitor/output summary from `RandR GetScreenResourcesCurrent`.
+    pub monitor_summary: Option<MonitorOutputSummary>,
     /// Snapshot timestamp with second precision (`YYYY-MM-DD HH:MM:SS` UTC).
     pub timestamp: String,
     /// End-to-end poll duration in milliseconds.

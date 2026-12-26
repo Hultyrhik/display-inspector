@@ -886,6 +886,7 @@ mod tests {
                 xres_version: Some((1, 2)),
                 ..ExtensionCapabilities::default()
             },
+            monitor_summary: None,
             timestamp: "2026-12-26 12:00:00".to_owned(),
             poll_duration_ms: 2,
             warnings: Vec::new(),

@@ -117,6 +117,11 @@ pub enum TextKey {
     ErrUnexpectedStep1,
     ErrUnexpectedStep2,
 
+    ErrUnexpectedProtocolSummary,
+    ErrUnexpectedProtocolCause,
+    ErrUnexpectedProtocolStep1,
+    ErrUnexpectedProtocolStep2,
+
     CliScaffoldReady,
     GuiScaffoldReady,
     GuiFeatureDisabled,
@@ -320,6 +325,31 @@ pub const fn t(lang: Language, key: TextKey) -> &'static str {
         }
         (Language::Ru, TextKey::ErrUnexpectedStep2) => {
             "Отправьте обезличенный диагностический отчёт в трекер задач проекта"
+        }
+
+        (Language::En, TextKey::ErrUnexpectedProtocolSummary) => {
+            "Unexpected display server protocol state or reply"
+        }
+        (Language::Ru, TextKey::ErrUnexpectedProtocolSummary) => {
+            "Неожиданный ответ или состояние протокола оконного сервера"
+        }
+        (Language::En, TextKey::ErrUnexpectedProtocolCause) => {
+            "The X11 server, XWayland, or an extension returned an unknown error code or malformed reply"
+        }
+        (Language::Ru, TextKey::ErrUnexpectedProtocolCause) => {
+            "X11-сервер, XWayland или расширение вернули неизвестный код ошибки или нестандартный ответ"
+        }
+        (Language::En, TextKey::ErrUnexpectedProtocolStep1) => {
+            "Re-run with --debug to inspect the raw protocol context in Debug Info"
+        }
+        (Language::Ru, TextKey::ErrUnexpectedProtocolStep1) => {
+            "Повторите запуск с --debug, чтобы изучить сырой контекст протокола в Debug Info"
+        }
+        (Language::En, TextKey::ErrUnexpectedProtocolStep2) => {
+            "Check display server compatibility (Xorg/XWayland/Xvnc/xrdp) and report the diagnostic bundle"
+        }
+        (Language::Ru, TextKey::ErrUnexpectedProtocolStep2) => {
+            "Проверьте совместимость оконного сервера (Xorg/XWayland/Xvnc/xrdp) и отправьте диагностический пакет"
         }
 
         (Language::En, TextKey::CliScaffoldReady) => {

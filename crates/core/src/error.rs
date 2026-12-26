@@ -23,6 +23,7 @@ pub enum ErrorCode {
     MissingExtension,
     Io,
     Config,
+    UnexpectedProtocolState,
     Unexpected,
 }
 
@@ -37,6 +38,7 @@ impl ErrorCode {
             Self::MissingExtension => "E_MISSING_EXTENSION",
             Self::Io => "E_IO",
             Self::Config => "E_CONFIG",
+            Self::UnexpectedProtocolState => "E_UNEXPECTED_PROTOCOL",
             Self::Unexpected => "E_UNEXPECTED",
         }
     }
@@ -67,6 +69,13 @@ pub enum InspectorError {
 
     #[error("configuration error: {detail}")]
     Config { detail: String },
+
+    #[error("unexpected protocol state on display '{target}' during {context}: {detail}")]
+    UnexpectedProtocolState {
+        target: String,
+        context: String,
+        detail: String,
+    },
 
     #[error("unexpected internal error: {detail}")]
     Unexpected { detail: String },
@@ -134,6 +143,7 @@ impl InspectorError {
             Self::MissingExtension { .. } => ErrorCode::MissingExtension,
             Self::Io { .. } => ErrorCode::Io,
             Self::Config { .. } => ErrorCode::Config,
+            Self::UnexpectedProtocolState { .. } => ErrorCode::UnexpectedProtocolState,
             Self::Unexpected { .. } => ErrorCode::Unexpected,
         }
     }
@@ -194,6 +204,17 @@ impl InspectorError {
                 TextKey::ErrConfigStep2,
                 detail.clone(),
             ),
+            Self::UnexpectedProtocolState {
+                target,
+                context,
+                detail,
+            } => (
+                TextKey::ErrUnexpectedProtocolSummary,
+                TextKey::ErrUnexpectedProtocolCause,
+                TextKey::ErrUnexpectedProtocolStep1,
+                TextKey::ErrUnexpectedProtocolStep2,
+                format!("target={target}; context={context}; {detail}"),
+            ),
             Self::Unexpected { detail } => (
                 TextKey::ErrUnexpectedSummary,
                 TextKey::ErrUnexpectedCause,
@@ -242,6 +263,11 @@ mod tests {
             ),
             InspectorError::Config {
                 detail: "invalid interval".to_owned(),
+            },
+            InspectorError::UnexpectedProtocolState {
+                target: ":0".to_owned(),
+                context: "randr_current".to_owned(),
+                detail: "unexpected reply length".to_owned(),
             },
             InspectorError::Unexpected {
                 detail: "internal invariant mismatch".to_owned(),
