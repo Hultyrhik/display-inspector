@@ -2,7 +2,7 @@
 
 - **Приоритет:** Средний
 - **Статус:** Not finished
-- **Зависимости:** `003`, `006`, `007`, `017`, `018`
+- **Зависимости:** `003`, `006`, `007`, `017`, `018`, `035`
 
 ## Цель
 Завершить пользовательскую персонализацию поверх заложенного в `003` реестра ключей `i18n` и кириллического шрифтового конвейера из `007`: реализовать полнофункциональное хранение настроек в XDG `config.toml` (с прямой и обратной совместимостью при обновлениях `0.<N>`) и мгновенное переключение языка интерфейса (**Русский / English**) на лету в CLI и GUI.
@@ -15,7 +15,7 @@
      - отсутствующие поля заполняются дефолтами (`#[serde(default)]`);
      - неизвестные поля (например, при откате с версии `0.8` на `0.7` или опечатке пользователя) **не роняют запуск**, а пишут предупреждение со списком неизвестных ключей в `DebugLogBuffer`!
    - Поддерживаемые секции настроек:
-     - `[ui]`: `language = "auto" | "ru" | "en"`, `theme = "dark" | "light" | "system"`, `ui_scale = 1.5`, `ascii_borders = false`, `show_debug_panel = false`, `default_sort_column`, `default_sort_ascending`;
+     - `[ui]`: `language = "auto" | "ru" | "en"`, `theme = "dark" | "light" | "system"`, `ui_scale = 1.0` (100% по нормализованной шкале задачи `035`, где `1.0` соответствует внутреннему `BASE_UI_SCALE = 1.5`), `ascii_borders = false`, `show_debug_panel = false`, `default_sort_column`, `default_sort_ascending`;
      - `[monitoring]`: `max_history_records = 10000` (валидация диапазона `100..=100_000`), `socket_timeout_ms = 3000`;
      - `[leak_detector]`: настраиваемые пороги rolling-floor окон и чувствительности по типам ресурсов (`Cursor`, `Pixmap`, `GC` и др.);
      - `[export]`: `default_dir`, `default_format = "txt" | "json" | "csv" | "md"`, `anonymize_by_default = false`.
