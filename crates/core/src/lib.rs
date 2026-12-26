@@ -29,6 +29,7 @@ pub mod leak;
 pub mod logging;
 pub mod model;
 pub mod procfs;
+pub mod server_health;
 pub mod session;
 pub mod system_info;
 pub mod time;
@@ -85,6 +86,13 @@ pub use procfs::{
     parse_proc_status, probe_process, resolve_app_name, verify_process_identity,
     verify_process_identity_from_stat, ProcStatInfo, ProcStatusInfo, ProcessDetails,
     ProcessIdentityCheck, ProcessProbeResult,
+};
+pub use server_health::{
+    client_xid_pool_pct, compute_server_health, extract_wm_proxy_counts, format_number_spaced,
+    is_window_manager_name, ServerHealthLevel, ServerHealthSnapshot, TopConsumerEntry,
+    WmProxyCounts, WmProxyWarning, XidSpaceInfo, CLIENT_XID_CRITICAL_PCT, CLIENT_XID_WARNING_PCT,
+    SLOT_CRITICAL_PCT, SLOT_WARNING_PCT, TOP_CONSUMERS_LIMIT, WM_PROXY_DELTA_BYTES_THRESHOLD,
+    WM_PROXY_DELTA_OBJECTS_THRESHOLD, XID_BITS, XID_SPACE_SIZE,
 };
 pub use session::{
     AppListSortKey, AppListState, SessionController, SessionMode, TickSchedule, WatchState,

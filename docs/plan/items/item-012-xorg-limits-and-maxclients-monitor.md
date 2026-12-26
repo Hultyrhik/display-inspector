@@ -1,7 +1,7 @@
 # Задача 012: [Ядро / Здоровье сервера] Мониторинг лимитов Xorg (29-бит `MaxClients`, исчерпание пула XID клиента, ТОП-5 и прокси-утечки WM)
 
 - **Приоритет:** Высокий
-- **Статус:** Not finished
+- **Статус:** Finished
 - **Зависимости:** `004`, `006`, `007`
 
 ## Цель
@@ -27,8 +27,17 @@
    - Описать диагностику лимитов `MaxClients`, настройку `-maxclients` в Xorg и прокси-ресурсы композитора в `README.md`.
 
 ## Критерии приёмки
-- [ ] Юнит-тесты формулы 29-битного пространства XID проверяют все стандартные маски Xorg: `0x007fffff` (64 слота / 63 клиента), `0x003fffff` (128), `0x001fffff` (256), `0x000fffff` (512), `0x0007ffff` (1024), `0x0003ffff` (2048), а также защиту от деления на ноль при некорректной маске.
-- [ ] Проверены пороги `Healthy` / `Warning` / `Critical`, расчёт ТОП-5 и процента исчерпания клиентского XID-пула.
-- [ ] Значения `resource_id_base`, `resource_id_mask`, суммарных объектов и байтов сверены с `xdpyinfo` и `xrestop` через `make compare-alternatives` (задачи `030`–`032`, DRY).
-- [ ] Индикаторы здоровья отображаются в CLI, GUI и отчёте экспорта.
-- [ ] Все проверки `./scripts/check.sh` проходят без ошибок.
+- [x] Юнит-тесты формулы 29-битного пространства XID проверяют все стандартные маски Xorg: `0x007fffff` (64 слота / 63 клиента), `0x003fffff` (128), `0x001fffff` (256), `0x000fffff` (512), `0x0007ffff` (1024), `0x0003ffff` (2048), а также защиту от деления на ноль при некорректной маске.
+- [x] Проверены пороги `Healthy` / `Warning` / `Critical`, расчёт ТОП-5 и процента исчерпания клиентского XID-пула.
+- [x] Значения `resource_id_base`, `resource_id_mask`, суммарных объектов и байтов сверены с `xdpyinfo` и `xrestop` через `make compare-alternatives` (задачи `030`–`032`, DRY; `./scripts/compare-alternatives.sh --self-test` PASS 9/9).
+- [x] Индикаторы здоровья отображаются в CLI, GUI и отчёте экспорта.
+- [x] Все проверки `./scripts/check.sh` проходят без ошибок.
+
+## Заметки о реализации
+- Добавлен pure-Rust модуль `crates/core/src/server_health.rs` (`XidSpaceInfo`, `ServerHealthLevel`, `ServerHealthSnapshot`, `TopConsumerEntry`, `WmProxyCounts`, `WmProxyWarning`, `compute_server_health`, `extract_wm_proxy_counts`, `is_window_manager_name`, `client_xid_pool_pct`, `format_number_spaced`).
+- `SessionController` отслеживает `last_wm_proxy_counts` и автоматически пересчитывает `last_server_health` при каждом `refresh_list_manual()`.
+- `export.rs` включает сырую строку `XID Space` (`resource_id_base`, `resource_id_mask`, `max_xids_per_client`, `total_client_slots`, `usable_client_slots`) в заголовок `.txt`-отчётов.
+- TUI (`src/cli/tui.rs`) отображает компактную цветовую строку здоровья сервера в шапке `AppList` и сырые поля XID-пространства в debug-панели `AppList`/`AppWatch`.
+- GUI (`src/gui/worker.rs`, `src/gui/views.rs`) отображает карточку **Server Health & Limits (29-bit XID)** с прогресс-баром `MaxClients`, причинами предупреждений, кликабельными ТОП-5 потребителями по объектам и памяти (без горизонтального скролла), индикатор `XID Pool` в `AppWatch` и сырые параметры в debug-панели.
+- `README.md` дополнен таблицей стандартных масок Xorg `-maxclients`, описанием уровней здоровья и прокси-ресурсов композитора/WM.
+- Верификация: `./scripts/check.sh` (10/10 PASS, включая `fmt`, `clippy --all-features` и `--no-default-features`, все тесты, `shellcheck`, `build-latest`, `smoke-run`, `local-matrix`) и `./scripts/compare-alternatives.sh --self-test` (PASS 9/9).

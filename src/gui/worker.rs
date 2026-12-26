@@ -15,8 +15,8 @@ use std::time::{Duration, Instant};
 use display_inspector_core::{
     current_local_timestamp, AppDetailedSnapshot, ClientListSnapshot, ClientVisualSnapshot,
     ConnectionTarget, DisplayServerInfo, ElementLeakTracker, ErrorReport, ExportReport,
-    HistoryBuffer, HistoryCompactionReport, Language, SessionController, SessionMode,
-    SystemDisplayProfile, TimestampInfo, VisualCaptureConfig, WatchState, X11Backend,
+    HistoryBuffer, HistoryCompactionReport, Language, ServerHealthSnapshot, SessionController,
+    SessionMode, SystemDisplayProfile, TimestampInfo, VisualCaptureConfig, WatchState, X11Backend,
     DEFAULT_MAX_RECORDS,
 };
 
@@ -103,6 +103,7 @@ pub struct SharedGuiState {
     pub list_snapshot: Option<ClientListSnapshot>,
     pub list_timestamp: Option<TimestampInfo>,
     pub last_server_info: Option<DisplayServerInfo>,
+    pub last_server_health: Option<ServerHealthSnapshot>,
     pub active_watch_detail: Option<AppDetailedSnapshot>,
     pub history: HistoryBuffer,
     pub disconnect_note: Option<String>,
@@ -117,6 +118,7 @@ impl Default for SharedGuiState {
             list_snapshot: None,
             list_timestamp: None,
             last_server_info: None,
+            last_server_health: None,
             active_watch_detail: None,
             history: HistoryBuffer::new(DEFAULT_MAX_RECORDS),
             disconnect_note: None,
@@ -220,6 +222,7 @@ fn sync_shared(
         guard.list_snapshot = controller.list_state().snapshot.clone();
         guard.list_timestamp = controller.list_state().timestamp.clone();
         guard.last_server_info = controller.last_server_info().cloned();
+        guard.last_server_health = controller.last_server_health().cloned();
         guard.last_error = controller.last_error().cloned();
         guard.disconnect_note = disconnect_note;
         if let SessionMode::AppWatch { client_id, .. } = controller.mode() {
@@ -244,6 +247,7 @@ fn sync_watch_header_and_latest(
         guard.generation = guard.generation.wrapping_add(1);
         guard.mode = controller.mode().clone();
         guard.last_server_info = controller.last_server_info().cloned();
+        guard.last_server_health = controller.last_server_health().cloned();
         guard.last_error = controller.last_error().cloned();
         if let SessionMode::AppWatch { watch_state, .. } = controller.mode() {
             guard.disconnect_note = match watch_state {

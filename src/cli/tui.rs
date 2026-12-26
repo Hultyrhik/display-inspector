@@ -17,8 +17,8 @@ use crossterm::event::{self, Event, KeyCode, KeyEvent, KeyEventKind, KeyModifier
 use display_inspector_core::{
     discover_displays, format_bytes_compact, format_client_id, sanitize_display_text, t,
     AppListSortKey, ConnectionTarget, DebugLogBuffer, DiscoveredDisplay, DisplayAvailability,
-    DisplayBackend, InspectorError, Language, LeakStatus, ResourceHistoryStats, SessionController,
-    SessionMode, TextKey, WatchState,
+    DisplayBackend, InspectorError, Language, LeakStatus, ResourceHistoryStats, ServerHealthLevel,
+    SessionController, SessionMode, TextKey, WatchState, XidSpaceInfo,
 };
 use ratatui::layout::{Constraint, Direction, Layout, Rect};
 use ratatui::style::{Color, Modifier, Style};
@@ -889,7 +889,7 @@ fn draw_app_list<B: DisplayBackend>(
     } else {
         0
     };
-    let header_height = if compact { 2 } else { 4 };
+    let header_height = if compact { 2 } else { 5 };
     let status_height = 2;
 
     let chunks = Layout::default()
@@ -956,19 +956,34 @@ fn draw_app_list<B: DisplayBackend>(
         sort_key_label(ls.sort_key)
     );
 
+    let health = controller.last_server_health();
+    let health_line = health.map(|h| {
+        let color = match h.level {
+            ServerHealthLevel::Healthy => state.palette.ok,
+            ServerHealthLevel::Warning => state.palette.warn,
+            ServerHealthLevel::Critical => state.palette.danger,
+        };
+        Line::from(Span::styled(
+            h.format_compact_header(),
+            Style::default().fg(color).add_modifier(Modifier::BOLD),
+        ))
+    });
+
     let header_block = bordered_block("Clients", state);
     let header_text = if compact {
         vec![Line::from(header_line1)]
     } else {
-        vec![
-            Line::from(Span::styled(
-                header_line1,
-                Style::default()
-                    .fg(state.palette.accent)
-                    .add_modifier(Modifier::BOLD),
-            )),
-            Line::from(header_line2),
-        ]
+        let mut lines = vec![Line::from(Span::styled(
+            header_line1,
+            Style::default()
+                .fg(state.palette.accent)
+                .add_modifier(Modifier::BOLD),
+        ))];
+        if let Some(hl) = health_line {
+            lines.push(hl);
+        }
+        lines.push(Line::from(header_line2));
+        lines
     };
     frame.render_widget(
         Paragraph::new(header_text)
@@ -1108,7 +1123,17 @@ fn draw_app_list<B: DisplayBackend>(
     }
 
     if debug_height > 0 {
-        draw_debug_panel(frame, chunks[2], state, controller.language(), log_buffer);
+        let xid_summary = controller
+            .last_server_health()
+            .map(|h| h.format_debug_line());
+        draw_debug_panel_with_summary(
+            frame,
+            chunks[2],
+            state,
+            controller.language(),
+            log_buffer,
+            xid_summary.as_deref(),
+        );
     }
 
     // Status bar
@@ -1447,8 +1472,17 @@ fn draw_app_watch<B: DisplayBackend>(
 
     if debug_height > 0 {
         let stats = history.unchanged_stats();
+        let xid_part = controller
+            .last_server_info()
+            .map(|s| {
+                format!(
+                    " | {}",
+                    XidSpaceInfo::from_server_info(s).format_debug_line()
+                )
+            })
+            .unwrap_or_default();
         let summary = format!(
-            "history: retained={}/{}, unchanged={}, purgeable={}, purged={}, dropped={}, mem~={}",
+            "history: retained={}/{}, unchanged={}, purgeable={}, purged={}, dropped={}, mem~={}{xid_part}",
             history.len(),
             history.max_records(),
             stats.unchanged_total,
@@ -1490,16 +1524,6 @@ fn draw_app_watch<B: DisplayBackend>(
         )),
     ];
     frame.render_widget(Paragraph::new(footer), chunks[5]);
-}
-
-fn draw_debug_panel(
-    frame: &mut Frame<'_>,
-    area: Rect,
-    state: &TuiState,
-    lang: Language,
-    log_buffer: &DebugLogBuffer,
-) {
-    draw_debug_panel_with_summary(frame, area, state, lang, log_buffer, None);
 }
 
 fn draw_debug_panel_with_summary(

@@ -9,6 +9,7 @@
 //!   **preserving all accumulated history (up to 10,000 records)** for inspection and export.
 
 use std::cmp::Ordering;
+use std::collections::BTreeMap;
 use std::path::Path;
 use std::time::{Duration, Instant};
 
@@ -23,6 +24,9 @@ use crate::i18n::Language;
 use crate::leak::{LeakDetector, LeakDetectorConfig, WatchLifecycleEvent};
 use crate::model::{
     AppResourceSummary, ClientListSnapshot, DisplayServerInfo, DisplayServerKind, LeakStatus,
+};
+use crate::server_health::{
+    compute_server_health, extract_wm_proxy_counts, ServerHealthSnapshot, WmProxyCounts,
 };
 use crate::time::{current_local_timestamp, TimestampInfo};
 
@@ -254,6 +258,8 @@ pub struct SessionController<B: DisplayBackend> {
     watch_interval: Duration,
     schedule: Option<TickSchedule>,
     last_server_info: Option<DisplayServerInfo>,
+    last_wm_proxy_counts: Option<BTreeMap<u32, WmProxyCounts>>,
+    last_server_health: Option<ServerHealthSnapshot>,
     last_error: Option<ErrorReport>,
     last_disconnect_note: Option<String>,
 }
@@ -272,6 +278,8 @@ impl<B: DisplayBackend> SessionController<B> {
             watch_interval: DEFAULT_WATCH_INTERVAL,
             schedule: None,
             last_server_info: None,
+            last_wm_proxy_counts: None,
+            last_server_health: None,
             last_error: None,
             last_disconnect_note: None,
         }
@@ -296,6 +304,8 @@ impl<B: DisplayBackend> SessionController<B> {
             watch_interval: watch_interval.max(Duration::from_millis(1)),
             schedule: None,
             last_server_info: None,
+            last_wm_proxy_counts: None,
+            last_server_health: None,
             last_error: None,
             last_disconnect_note: None,
         })
@@ -330,6 +340,12 @@ impl<B: DisplayBackend> SessionController<B> {
         self.last_server_info.as_ref()
     }
 
+    /// Last computed server-wide health snapshot (`MaxClients`, TOP-5, WM proxy warnings).
+    #[must_use]
+    pub const fn last_server_health(&self) -> Option<&ServerHealthSnapshot> {
+        self.last_server_health.as_ref()
+    }
+
     /// Last error report, if any.
     #[must_use]
     pub const fn last_error(&self) -> Option<&ErrorReport> {
@@ -357,6 +373,8 @@ impl<B: DisplayBackend> SessionController<B> {
         self.leak_detector = LeakDetector::default();
         self.schedule = None;
         self.last_server_info = None;
+        self.last_wm_proxy_counts = None;
+        self.last_server_health = None;
         self.last_error = None;
         self.last_disconnect_note = None;
     }
@@ -380,6 +398,9 @@ impl<B: DisplayBackend> SessionController<B> {
     pub fn refresh_list_manual(&mut self) -> Result<&ClientListSnapshot, InspectorError> {
         match self.backend.poll_clients() {
             Ok(snapshot) => {
+                let health = compute_server_health(&snapshot, self.last_wm_proxy_counts.as_ref());
+                self.last_wm_proxy_counts = Some(extract_wm_proxy_counts(&snapshot));
+                self.last_server_health = Some(health);
                 self.last_server_info = Some(snapshot.server.clone());
                 self.list_state.timestamp = Some(current_local_timestamp());
                 self.list_state.snapshot = Some(snapshot);

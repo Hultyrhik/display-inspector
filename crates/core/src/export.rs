@@ -19,6 +19,7 @@ use crate::error::InspectorError;
 use crate::history::{HistoryBuffer, TickRecord};
 use crate::leak::format_bytes_compact;
 use crate::model::{format_client_id, DisplayServerInfo, LeakStatus};
+use crate::server_health::XidSpaceInfo;
 use crate::time::{current_local_timestamp, TimestampInfo};
 
 const MAX_SLUG_LEN: usize = 48;
@@ -216,6 +217,8 @@ pub fn write_history_txt<W: Write>(
             "Display Server : {} (DISPLAY={disp}, WAYLAND_DISPLAY={wl}, XRes={xres}, vendor={})",
             server.kind, server.vendor
         )?;
+        let xid = XidSpaceInfo::from_server_info(server);
+        writeln!(writer, "XID Space      : {}", xid.format_debug_line())?;
         if let Some(sess) = &server.xdg_session_type {
             let de = server.xdg_current_desktop.as_deref().unwrap_or("unknown");
             writeln!(writer, "Session / DE   : {sess} / {de}")?;

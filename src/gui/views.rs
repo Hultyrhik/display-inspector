@@ -3,9 +3,11 @@
 use std::cmp::Ordering;
 
 use display_inspector_core::{
-    format_bytes_compact, format_client_id, t, AppListSortKey, AppResourceSummary, DebugLogBuffer,
-    InfoCategory, Language, LeakStatus, LogLevel, SessionMode, SourceAccessStatus,
-    SystemDisplayProfile, TextKey, WatchState, DEFAULT_MAX_RECORDS,
+    format_bytes_compact, format_client_id, format_number_spaced, t, AppListSortKey,
+    AppResourceSummary, DebugLogBuffer, InfoCategory, Language, LeakStatus, LogLevel,
+    ServerHealthLevel, ServerHealthSnapshot, SessionMode, SourceAccessStatus, SystemDisplayProfile,
+    TextKey, WatchState, XidSpaceInfo, CLIENT_XID_CRITICAL_PCT, CLIENT_XID_WARNING_PCT,
+    DEFAULT_MAX_RECORDS,
 };
 use egui::{Align, Color32, CornerRadius, Frame, Layout, RichText, ScrollArea, Stroke, Ui};
 
@@ -386,6 +388,11 @@ pub fn draw_app_list_view(
     let Some(snap) = state.list_snapshot.as_ref() else {
         return;
     };
+
+    if let Some(health) = state.last_server_health.as_ref() {
+        draw_server_health_card(ui, health, vm.lang, pal, vm.show_debug_drawer, actions);
+        ui.add_space(6.0);
+    }
 
     let rows = filter_and_sort_clients(snap, vm);
 
@@ -843,6 +850,29 @@ pub fn draw_app_watch_view(
             &record.local_timestamp(),
             if is_pinned { pal.growing } else { pal.accent },
         );
+        if let Some(srv) = state.last_server_info.as_ref() {
+            let xid = XidSpaceInfo::from_server_info(srv);
+            if let Some(pct) = xid.client_pool_pct(record.total_objects) {
+                let color = if pct >= CLIENT_XID_CRITICAL_PCT {
+                    pal.orphaned
+                } else if pct >= CLIENT_XID_WARNING_PCT {
+                    pal.growing
+                } else {
+                    pal.ok
+                };
+                draw_kpi_chip(
+                    ui,
+                    pal,
+                    "XID Pool",
+                    &format!(
+                        "{pct:.2}% ({} / {})",
+                        format_number_spaced(record.total_objects),
+                        format_number_spaced(xid.max_xids_per_client)
+                    ),
+                    color,
+                );
+            }
+        }
     });
 
     ui.add_space(6.0);
@@ -2594,6 +2624,18 @@ fn draw_process_debug_drawer(
         .corner_radius(CornerRadius::same(6))
         .inner_margin(egui::Margin::same(8))
         .show(ui, |ui| {
+            if let Some(srv) = state.last_server_info.as_ref() {
+                let xid = XidSpaceInfo::from_server_info(srv);
+                ui.add(
+                    egui::Label::new(
+                        RichText::new(xid.format_debug_line())
+                            .monospace()
+                            .small()
+                            .color(pal.accent),
+                    )
+                    .wrap(),
+                );
+            }
             if let Some(latest) = state.history.latest() {
                 let m = &latest.meta;
                 ui.horizontal_wrapped(|ui| {
@@ -2689,6 +2731,153 @@ fn draw_process_debug_drawer(
                 .color(pal.text_muted),
             );
             let _ = log_buffer;
+        });
+}
+
+fn draw_server_health_card(
+    ui: &mut Ui,
+    health: &ServerHealthSnapshot,
+    lang: Language,
+    pal: Palette,
+    show_debug: bool,
+    actions: &mut ViewActions,
+) {
+    let level_color = match health.level {
+        ServerHealthLevel::Healthy => pal.ok,
+        ServerHealthLevel::Warning => pal.growing,
+        ServerHealthLevel::Critical => pal.orphaned,
+    };
+    let title = match lang {
+        Language::Ru => "Здоровье и лимиты сервера (29-бит XID)",
+        Language::En => "Server Health & Limits (29-bit XID)",
+    };
+
+    Frame::new()
+        .fill(pal.bg_card)
+        .stroke(Stroke::new(1.0_f32, level_color))
+        .corner_radius(CornerRadius::same(6))
+        .inner_margin(egui::Margin::symmetric(10, 8))
+        .show(ui, |ui| {
+            ui.horizontal_wrapped(|ui| {
+                ui.label(RichText::new(title).strong());
+                ui.colored_label(
+                    level_color,
+                    RichText::new(format!("[{}]", health.level.as_str())).strong(),
+                );
+                ui.add(
+                    egui::Label::new(
+                        RichText::new(health.format_compact_header())
+                            .monospace()
+                            .small(),
+                    )
+                    .wrap(),
+                );
+            });
+
+            if health.xid_space.is_valid {
+                let pct = health.client_slot_utilization_pct.unwrap_or(0.0);
+                let frac = (pct / 100.0).clamp(0.0, 1.0) as f32;
+                let bar_text = format!(
+                    "MaxClients: {} / {} ({pct:.1}%) — self: {}, orphans: {}",
+                    health.active_clients,
+                    health.xid_space.usable_client_slots,
+                    health.self_clients,
+                    health.orphaned_clients,
+                );
+                ui.add_space(4.0);
+                ui.add(
+                    egui::ProgressBar::new(frac)
+                        .fill(level_color)
+                        .desired_width(ui.available_width().min(520.0))
+                        .text(bar_text),
+                );
+            }
+
+            if !health.reasons.is_empty() {
+                ui.add_space(4.0);
+                for reason in &health.reasons {
+                    ui.add(
+                        egui::Label::new(
+                            RichText::new(format!("• {reason}"))
+                                .small()
+                                .color(level_color),
+                        )
+                        .wrap(),
+                    );
+                }
+            }
+
+            if !health.top_by_objects.is_empty() {
+                ui.add_space(4.0);
+                ui.horizontal_wrapped(|ui| {
+                    let top_lbl = match lang {
+                        Language::Ru => "ТОП-5 по объектам:",
+                        Language::En => "TOP-5 Objects:",
+                    };
+                    ui.label(
+                        RichText::new(top_lbl)
+                            .small()
+                            .strong()
+                            .color(pal.text_muted),
+                    );
+                    for entry in &health.top_by_objects {
+                        let pool_note = entry
+                            .xid_pool_pct
+                            .map(|p| format!(" ({p:.2}% XID)"))
+                            .unwrap_or_default();
+                        let chip = format!(
+                            "{}: {}{pool_note}",
+                            entry.app_name,
+                            format_number_spaced(entry.total_objects)
+                        );
+                        if ui.small_button(chip).clicked() {
+                            actions.commands.push(WorkerCommand::EnterWatch {
+                                client_id: entry.client_id,
+                            });
+                        }
+                    }
+                });
+            }
+
+            if !health.top_by_memory.is_empty() {
+                ui.horizontal_wrapped(|ui| {
+                    let mem_lbl = match lang {
+                        Language::Ru => "ТОП-5 по памяти:",
+                        Language::En => "TOP-5 Memory:",
+                    };
+                    ui.label(
+                        RichText::new(mem_lbl)
+                            .small()
+                            .strong()
+                            .color(pal.text_muted),
+                    );
+                    for entry in &health.top_by_memory {
+                        let chip = format!(
+                            "{}: {}",
+                            entry.app_name,
+                            format_bytes_compact(entry.total_bytes)
+                        );
+                        if ui.small_button(chip).clicked() {
+                            actions.commands.push(WorkerCommand::EnterWatch {
+                                client_id: entry.client_id,
+                            });
+                        }
+                    }
+                });
+            }
+
+            if show_debug {
+                ui.add_space(4.0);
+                ui.add(
+                    egui::Label::new(
+                        RichText::new(health.format_debug_line())
+                            .monospace()
+                            .small()
+                            .color(pal.text_muted),
+                    )
+                    .wrap(),
+                );
+            }
         });
 }
 
