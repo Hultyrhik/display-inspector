@@ -391,11 +391,17 @@ impl Default for LayoutDiagnostics {
 }
 
 impl LayoutDiagnostics {
+    /// Horizontal overflow of the most recently measured table in points (`0.0` = strictly contained).
+    #[must_use]
+    pub fn last_table_overflow_pt(&self) -> f32 {
+        (self.last_table_used_pt - self.last_table_avail_pt).max(0.0)
+    }
+
     /// Formats a single compact monospace diagnostic line for the Debug drawer.
     #[must_use]
     pub fn format_debug_line(&self) -> String {
         format!(
-            "Layout: win={:.0}x{:.0}px min={:.0}x{:.0}px central={:.0}x{:.0}pt zoom={}% (eff={:.2}x ppp={:.2}) table={}({:.0}/{:.0}pt) chrome={} header_mode={} overlaps={}",
+            "Layout: win={:.0}x{:.0}px min={:.0}x{:.0}px central={:.0}x{:.0}pt zoom={}% (eff={:.2}x ppp={:.2}) table={}({:.0}/{:.0}pt overflow={:.1}pt) chrome={} header_mode={} overlaps={}",
             self.window_inner_px[0],
             self.window_inner_px[1],
             self.min_inner_px[0],
@@ -408,6 +414,7 @@ impl LayoutDiagnostics {
             self.last_table_label,
             self.last_table_used_pt,
             self.last_table_avail_pt,
+            self.last_table_overflow_pt(),
             self.chrome_mode,
             self.header_mode,
             self.overlap_count,

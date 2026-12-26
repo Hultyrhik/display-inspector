@@ -13,7 +13,10 @@ use egui::{Color32, CornerRadius, Frame, Rect, RichText, ScrollArea, Stroke, Ui}
 
 use super::fonts::format_zoom_percent;
 use super::plot::{draw_multi_series_plot, PlotCache};
-use super::table::{draw_split_bar, rects_overlap, SplitBarMode};
+use super::table::{
+    draw_split_bar, draw_table_header, draw_table_row_fixed_height, rects_overlap,
+    solve_column_widths, RowStyle, SplitBarMode, APP_LIST_COLUMNS, APP_LIST_TABLE_PARAMS,
+};
 use super::theme::{Palette, ThemeMode};
 use super::viewmodel::{
     format_uptime_compact, AppWatchSubTab, ChartSeriesKey, GuiViewModel, LayoutDiagnostics,
@@ -433,7 +436,7 @@ pub fn draw_app_list_view(
         };
         ui.add(
             egui::TextEdit::singleline(&mut vm.search_query)
-                .desired_width(250.0)
+                .desired_width(ui.available_width().clamp(120.0, 250.0))
                 .hint_text(search_hint),
         );
 
@@ -517,58 +520,197 @@ pub fn draw_app_list_view(
     }
 
     let rows = filter_and_sort_clients(snap, vm);
+    let metrics = draw_app_list_table(ui, vm, snap, &rows, pal, actions);
+    vm.layout_diag.last_table_label = "AppList";
+    vm.layout_diag.last_table_avail_pt = metrics.available_width;
+    vm.layout_diag.last_table_used_pt = metrics.used_width;
+}
 
-    let avail_w = ui.available_width();
-    let compact_rows = avail_w < 980.0;
+/// Measured geometry of the `AppList` table for `LayoutDiagnostics` and headless tests.
+#[derive(Debug, Clone, Default)]
+struct AppListTableMetrics {
+    available_width: f32,
+    used_width: f32,
+    #[cfg_attr(not(test), allow(dead_code))]
+    header_width: f32,
+    #[cfg_attr(not(test), allow(dead_code))]
+    inspect_button_rects: Vec<Rect>,
+    #[cfg_attr(not(test), allow(dead_code))]
+    row_rects: Vec<Rect>,
+}
 
-    // Table header row (responsive single-line or compact wrapped sort bar).
-    Frame::new()
-        .fill(pal.bg_card_alt)
-        .corner_radius(CornerRadius::same(4))
-        .inner_margin(egui::Margin::symmetric(8, 5))
-        .show(ui, |ui| {
-            if compact_rows {
-                ui.horizontal_wrapped(|ui| {
-                    ui.label(RichText::new("Sort:").small().color(pal.text_muted));
-                    sort_header_auto(ui, vm, "App Name", AppListSortKey::AppName);
-                    sort_header_auto(ui, vm, "PID", AppListSortKey::Pid);
-                    sort_header_auto(ui, vm, "Client ID", AppListSortKey::ClientId);
-                    sort_header_auto(ui, vm, "Objects", AppListSortKey::TotalObjects);
-                    sort_header_auto(ui, vm, "Mem", AppListSortKey::MemoryBytes);
-                    sort_header_auto(ui, vm, "Leak Verdict", AppListSortKey::LeakStatus);
-                });
-            } else {
-                let inner_w = (ui.available_width() - 64.0).max(400.0);
-                let w_name = inner_w * 0.24;
-                let w_pid = inner_w * 0.07;
-                let w_cid = inner_w * 0.11;
-                let w_stat = inner_w * 0.13;
-                let w_obj = inner_w * 0.08;
-                let w_mem = inner_w * 0.09;
-                let w_top = inner_w * 0.14;
-                let w_leak = inner_w * 0.14;
-                ui.horizontal(|ui| {
-                    sort_header(ui, vm, "App Name", AppListSortKey::AppName, w_name);
-                    sort_header(ui, vm, "PID", AppListSortKey::Pid, w_pid);
-                    sort_header(ui, vm, "Client ID", AppListSortKey::ClientId, w_cid);
-                    ui.add_sized(
-                        [w_stat, 18.0],
-                        egui::Label::new(RichText::new("Status").strong()),
-                    );
-                    sort_header(ui, vm, "Objects", AppListSortKey::TotalObjects, w_obj);
-                    sort_header(ui, vm, "Mem", AppListSortKey::MemoryBytes, w_mem);
-                    ui.add_sized(
-                        [w_top, 18.0],
-                        egui::Label::new(RichText::new("Top Resource").strong()),
-                    );
-                    sort_header(ui, vm, "Leak Verdict", AppListSortKey::LeakStatus, w_leak);
-                    ui.add_sized([60.0, 18.0], egui::Label::new(RichText::new("").strong()));
-                });
+fn enter_watch_for_client(vm: &mut GuiViewModel, client_id: u32, actions: &mut ViewActions) {
+    vm.selected_history_index = None;
+    vm.watch_sub_tab = AppWatchSubTab::Overview;
+    vm.visual.reset_for_client();
+    actions.commands.push(WorkerCommand::ResetVisualTracker);
+    actions
+        .commands
+        .push(WorkerCommand::EnterWatch { client_id });
+}
+
+fn draw_app_list_table(
+    ui: &mut Ui,
+    vm: &mut GuiViewModel,
+    snap: &display_inspector_core::ClientListSnapshot,
+    rows: &[&AppResourceSummary],
+    pal: Palette,
+    actions: &mut ViewActions,
+) -> AppListTableMetrics {
+    let table_avail_w = ui.available_width().max(0.0);
+    let col_widths = solve_column_widths(table_avail_w, APP_LIST_COLUMNS, APP_LIST_TABLE_PARAMS);
+    let overhead = APP_LIST_TABLE_PARAMS.total_overhead(APP_LIST_COLUMNS.len());
+    let used_width = col_widths.iter().sum::<f32>() + overhead;
+    let lang = vm.lang;
+
+    let (
+        h_name,
+        h_name_tip,
+        h_pid_tip,
+        h_cid_tip,
+        h_status,
+        h_status_tip,
+        h_obj,
+        h_obj_tip,
+        h_mem,
+        h_mem_tip,
+        h_top,
+        h_top_tip,
+        h_leak,
+        h_leak_tip,
+        h_action,
+        inspect_btn_lbl,
+    ) = match lang {
+        Language::Ru => (
+            "Приложение",
+            "Имя приложения или процесса (нажмите для сортировки)",
+            "PID процесса (нажмите для сортировки)",
+            "Базовый XID клиента (нажмите для сортировки)",
+            "Статус",
+            "Состояние процесса-владельца (Running, Zombie, Exited)",
+            "Объекты",
+            "Всего X11-объектов у клиента (нажмите для сортировки)",
+            "Память",
+            "Оценочный объём серверной памяти (нажмите для сортировки)",
+            "Топ-ресурс",
+            "Наиболее многочисленный тип серверных ресурсов",
+            "Утечки",
+            "Вердикт детектора утечек (нажмите для сортировки)",
+            "Действие",
+            "Открыть",
+        ),
+        Language::En => (
+            "App Name",
+            "Application or process name (click to sort)",
+            "Process PID (click to sort)",
+            "Client XID base (click to sort)",
+            "Status",
+            "Owning process lifecycle state (Running, Zombie, Exited)",
+            "Objects",
+            "Total server objects owned by client (click to sort)",
+            "Mem",
+            "Estimated server-side memory usage (click to sort)",
+            "Top Resource",
+            "Most numerous resource type held by this client",
+            "Leak Verdict",
+            "Leak detector verdict (click to sort)",
+            "Action",
+            "Inspect",
+        ),
+    };
+
+    let header_style = RowStyle {
+        fill: pal.bg_card_alt,
+        hover_fill: None,
+        stroke: Stroke::new(1.0_f32, pal.border),
+        corner_radius: CornerRadius::same(4),
+        v_margin: 5,
+        min_height: 22.0,
+    };
+
+    let header_width = draw_table_header(
+        ui,
+        table_avail_w,
+        &col_widths,
+        APP_LIST_COLUMNS,
+        APP_LIST_TABLE_PARAMS,
+        header_style,
+        |ui, col_idx, _spec| match col_idx {
+            0 => sort_header_cell(ui, vm, h_name, h_name_tip, AppListSortKey::AppName),
+            1 => sort_header_cell(ui, vm, "PID", h_pid_tip, AppListSortKey::Pid),
+            2 => sort_header_cell(ui, vm, "Client ID", h_cid_tip, AppListSortKey::ClientId),
+            3 => {
+                ui.label(RichText::new(h_status).strong().small())
+                    .on_hover_text(h_status_tip);
             }
-        });
+            4 => sort_header_cell(ui, vm, h_obj, h_obj_tip, AppListSortKey::TotalObjects),
+            5 => sort_header_cell(ui, vm, h_mem, h_mem_tip, AppListSortKey::MemoryBytes),
+            6 => {
+                ui.label(RichText::new(h_top).strong().small())
+                    .on_hover_text(h_top_tip);
+            }
+            7 => sort_header_cell(ui, vm, h_leak, h_leak_tip, AppListSortKey::LeakStatus),
+            8 => {
+                ui.label(RichText::new(h_action).strong().small());
+            }
+            _ => {}
+        },
+    );
 
-    let row_height = if compact_rows { 44.0_f32 } else { 26.0_f32 };
+    let mut metrics = AppListTableMetrics {
+        available_width: table_avail_w,
+        used_width,
+        header_width,
+        inspect_button_rects: Vec::new(),
+        row_rects: Vec::new(),
+    };
+
+    if rows.is_empty() {
+        let has_query = !vm.search_query.trim().is_empty();
+        let has_leak_filter = vm.leaks_only;
+        Frame::new()
+            .fill(pal.bg_card)
+            .stroke(Stroke::new(1.0_f32, pal.border))
+            .corner_radius(CornerRadius::same(4))
+            .inner_margin(egui::Margin::symmetric(12, 14))
+            .show(ui, |ui| {
+                ui.set_min_width((table_avail_w - 24.0).max(0.0));
+                ui.horizontal_wrapped(|ui| {
+                    let msg = match lang {
+                        Language::Ru => "Нет приложений, соответствующих текущему фильтру.",
+                        Language::En => "No applications match the active filter.",
+                    };
+                    ui.label(RichText::new(msg).color(pal.text_muted));
+                    if has_query {
+                        let clear_lbl = match lang {
+                            Language::Ru => "Сбросить поиск",
+                            Language::En => "Clear search",
+                        };
+                        if ui.small_button(clear_lbl).clicked() {
+                            vm.search_query.clear();
+                        }
+                    }
+                    if has_leak_filter {
+                        let show_all_lbl = match lang {
+                            Language::Ru => "Показать все",
+                            Language::En => "Show all",
+                        };
+                        if ui.small_button(show_all_lbl).clicked() {
+                            vm.leaks_only = false;
+                        }
+                    }
+                });
+            });
+        return metrics;
+    }
+
+    let row_height = 28.0_f32;
     let total_rows = rows.len();
+    let hover_tint = match vm.theme {
+        ThemeMode::Dark => Color32::from_white_alpha(14),
+        ThemeMode::Light => Color32::from_black_alpha(10),
+    };
+    let mut inspect_client_id: Option<u32> = None;
 
     ScrollArea::vertical()
         .id_salt("app_list_scroll")
@@ -576,14 +718,8 @@ pub fn draw_app_list_view(
         .show_rows(ui, row_height, total_rows, |ui, range| {
             for idx in range {
                 let c = rows[idx];
-                let bg = if idx % 2 == 0 {
-                    Color32::TRANSPARENT
-                } else {
-                    pal.bg_card.gamma_multiply(0.55)
-                };
-                let top_res = snap
-                    .details_by_client
-                    .get(&c.client_id)
+                let detail = snap.details_by_client.get(&c.client_id);
+                let top_res = detail
                     .and_then(|d| {
                         d.resources
                             .iter()
@@ -592,142 +728,224 @@ pub fn draw_app_list_view(
                     })
                     .unwrap_or_else(|| "—".to_owned());
 
-                Frame::new()
-                    .fill(bg)
-                    .inner_margin(egui::Margin::symmetric(8, 2))
-                    .show(ui, |ui| {
-                        if compact_rows {
-                            ui.vertical(|ui| {
-                                ui.horizontal_wrapped(|ui| {
-                                    ui.label(RichText::new(c.display_name()).strong());
-                                    ui.label(
-                                        RichText::new(format!(
-                                            "PID:{}",
-                                            c.pid.map_or_else(|| "-".to_owned(), |p| p.to_string())
-                                        ))
+                let zebra_fill = if idx % 2 == 0 {
+                    Color32::TRANSPARENT
+                } else {
+                    pal.bg_card.gamma_multiply(0.55)
+                };
+                let style = RowStyle {
+                    fill: zebra_fill,
+                    hover_fill: Some(hover_tint),
+                    stroke: Stroke::NONE,
+                    corner_radius: CornerRadius::ZERO,
+                    v_margin: 2,
+                    min_height: row_height,
+                };
+
+                let mut btn_clicked = false;
+                let mut btn_rect: Option<Rect> = None;
+                let row_resp = draw_table_row_fixed_height(
+                    ui,
+                    table_avail_w,
+                    &col_widths,
+                    APP_LIST_COLUMNS,
+                    APP_LIST_TABLE_PARAMS,
+                    style,
+                    |ui, col_idx, _spec| match col_idx {
+                        0 => {
+                            let label = if let Some(badge) = c.container.badge() {
+                                format!("{} [{badge}]", c.display_name())
+                            } else {
+                                c.display_name()
+                            };
+                            ui.add(egui::Label::new(RichText::new(label).strong()).truncate());
+                        }
+                        1 => {
+                            let pid_txt = c.pid.map_or_else(|| "—".to_owned(), |p| p.to_string());
+                            ui.add(
+                                egui::Label::new(RichText::new(pid_txt).monospace().small())
+                                    .truncate(),
+                            );
+                        }
+                        2 => {
+                            ui.add(
+                                egui::Label::new(
+                                    RichText::new(c.client_id_hex()).monospace().small(),
+                                )
+                                .truncate(),
+                            );
+                        }
+                        3 => {
+                            ui.add(
+                                egui::Label::new(
+                                    RichText::new(c.process_status.as_str())
+                                        .small()
+                                        .color(pal.text_muted),
+                                )
+                                .truncate(),
+                            );
+                        }
+                        4 => {
+                            ui.add(
+                                egui::Label::new(
+                                    RichText::new(format_number_spaced(c.total_objects))
+                                        .monospace()
+                                        .small(),
+                                )
+                                .truncate(),
+                            );
+                        }
+                        5 => {
+                            ui.add(
+                                egui::Label::new(
+                                    RichText::new(format_bytes_compact(c.total_estimated_bytes))
+                                        .monospace()
+                                        .small(),
+                                )
+                                .truncate(),
+                            );
+                        }
+                        6 => {
+                            ui.add(
+                                egui::Label::new(
+                                    RichText::new(&top_res).small().color(pal.text_muted),
+                                )
+                                .truncate(),
+                            );
+                        }
+                        7 => {
+                            let verdict_color = pal.leak_color(c.leak_status);
+                            ui.add(
+                                egui::Label::new(
+                                    RichText::new(c.leak_status.as_str())
+                                        .small()
+                                        .strong()
+                                        .color(verdict_color),
+                                )
+                                .truncate(),
+                            );
+                        }
+                        8 => {
+                            let resp = ui.small_button(inspect_btn_lbl);
+                            btn_rect = Some(resp.rect);
+                            if resp.clicked() {
+                                btn_clicked = true;
+                            }
+                        }
+                        _ => {}
+                    },
+                );
+
+                metrics.row_rects.push(row_resp.rect);
+                if let Some(br) = btn_rect {
+                    metrics.inspect_button_rects.push(br);
+                }
+
+                let row_double_clicked = row_resp.hovered()
+                    && ui.input(|i| {
+                        i.pointer
+                            .button_double_clicked(egui::PointerButton::Primary)
+                    });
+                if btn_clicked || row_double_clicked {
+                    inspect_client_id = Some(c.client_id);
+                }
+
+                row_resp.on_hover_ui(|ui| {
+                    ui.set_max_width(420.0);
+                    let title = if c.is_self {
+                        format!("{} [self]", c.app_name)
+                    } else {
+                        c.app_name.clone()
+                    };
+                    ui.label(RichText::new(title).strong());
+                    if let Some(badge) = c.container.badge() {
+                        ui.label(
+                            RichText::new(format!("Container: {badge}"))
+                                .small()
+                                .color(pal.accent),
+                        );
+                    }
+                    let pid_src = detail
+                        .map(|d| d.pid_source.as_str())
+                        .unwrap_or("unavailable");
+                    let pid_str = c
+                        .pid
+                        .map_or_else(|| "—".to_owned(), |p| format!("{p} ({pid_src})"));
+                    ui.label(RichText::new(format!("PID: {pid_str}")).monospace().small());
+                    ui.label(
+                        RichText::new(format!(
+                            "Client ID: {} (mask 0x{:08x})",
+                            c.client_id_hex(),
+                            c.client_mask
+                        ))
+                        .monospace()
+                        .small(),
+                    );
+                    if let Some(d) = detail {
+                        if let Some(ref exe) = d.exe_path {
+                            ui.label(
+                                RichText::new(format!("Exe: {}", exe.display()))
+                                    .monospace()
+                                    .small()
+                                    .color(pal.text_muted),
+                            );
+                        }
+                        if let Some(ref cmd) = d.cmdline {
+                            ui.add(
+                                egui::Label::new(
+                                    RichText::new(format!("Cmd: {cmd}"))
                                         .monospace()
                                         .small()
                                         .color(pal.text_muted),
-                                    );
-                                    ui.label(
-                                        RichText::new(c.client_id_hex())
-                                            .monospace()
-                                            .small()
-                                            .color(pal.text_muted),
-                                    );
-                                    ui.label(
-                                        RichText::new(c.leak_status.as_str())
-                                            .small()
-                                            .color(pal.leak_color(c.leak_status))
-                                            .strong(),
-                                    );
-                                    if ui.small_button("Inspect").clicked() {
-                                        vm.selected_history_index = None;
-                                        vm.watch_sub_tab = AppWatchSubTab::Overview;
-                                        vm.visual.reset_for_client();
-                                        actions.commands.push(WorkerCommand::ResetVisualTracker);
-                                        actions.commands.push(WorkerCommand::EnterWatch {
-                                            client_id: c.client_id,
-                                        });
-                                    }
-                                });
-                                ui.horizontal_wrapped(|ui| {
-                                    ui.label(
-                                        RichText::new(c.process_status.as_str())
-                                            .small()
-                                            .color(pal.text_muted),
-                                    );
-                                    ui.label(
-                                        RichText::new(format!("Obj: {}", c.total_objects))
-                                            .monospace()
-                                            .small(),
-                                    );
-                                    ui.label(
-                                        RichText::new(format!(
-                                            "Mem: {}",
-                                            format_bytes_compact(c.total_estimated_bytes)
-                                        ))
-                                        .monospace()
-                                        .small(),
-                                    );
-                                    ui.label(
-                                        RichText::new(format!("Top: {top_res}"))
-                                            .small()
-                                            .color(pal.text_muted),
-                                    );
-                                });
-                            });
-                        } else {
-                            let inner_w = (ui.available_width() - 64.0).max(400.0);
-                            let w_name = inner_w * 0.24;
-                            let w_pid = inner_w * 0.07;
-                            let w_cid = inner_w * 0.11;
-                            let w_stat = inner_w * 0.13;
-                            let w_obj = inner_w * 0.08;
-                            let w_mem = inner_w * 0.09;
-                            let w_top = inner_w * 0.14;
-                            let w_leak = inner_w * 0.14;
-                            ui.horizontal(|ui| {
-                                ui.add_sized(
-                                    [w_name, 20.0],
-                                    egui::Label::new(RichText::new(c.display_name()).strong())
+                                )
+                                .wrap(),
+                            );
+                        }
+                        let titles: Vec<&str> = d
+                            .windows
+                            .iter()
+                            .filter_map(|w| w.title.as_deref())
+                            .filter(|t| !t.trim().is_empty())
+                            .take(3)
+                            .collect();
+                        if !titles.is_empty() {
+                            ui.label(
+                                RichText::new(match lang {
+                                    Language::Ru => format!("Окна ({}):", titles.len()),
+                                    Language::En => format!("Windows ({}):", titles.len()),
+                                })
+                                .small()
+                                .strong(),
+                            );
+                            for t in titles {
+                                ui.add(
+                                    egui::Label::new(RichText::new(format!("  • {t}")).small())
                                         .wrap(),
                                 );
-                                ui.add_sized(
-                                    [w_pid, 20.0],
-                                    egui::Label::new(
-                                        RichText::new(
-                                            c.pid.map_or_else(|| "-".to_owned(), |p| p.to_string()),
-                                        )
-                                        .monospace(),
-                                    ),
-                                );
-                                ui.add_sized(
-                                    [w_cid, 20.0],
-                                    egui::Label::new(RichText::new(c.client_id_hex()).monospace()),
-                                );
-                                ui.add_sized(
-                                    [w_stat, 20.0],
-                                    egui::Label::new(c.process_status.as_str()).wrap(),
-                                );
-                                ui.add_sized(
-                                    [w_obj, 20.0],
-                                    egui::Label::new(
-                                        RichText::new(c.total_objects.to_string()).monospace(),
-                                    ),
-                                );
-                                ui.add_sized(
-                                    [w_mem, 20.0],
-                                    egui::Label::new(
-                                        RichText::new(format_bytes_compact(
-                                            c.total_estimated_bytes,
-                                        ))
-                                        .monospace(),
-                                    ),
-                                );
-                                ui.add_sized([w_top, 20.0], egui::Label::new(top_res).wrap());
-                                ui.add_sized(
-                                    [w_leak, 20.0],
-                                    egui::Label::new(
-                                        RichText::new(c.leak_status.as_str())
-                                            .color(pal.leak_color(c.leak_status))
-                                            .strong(),
-                                    ),
-                                );
-                                if ui.small_button("Inspect").clicked() {
-                                    vm.selected_history_index = None;
-                                    vm.watch_sub_tab = AppWatchSubTab::Overview;
-                                    vm.visual.reset_for_client();
-                                    actions.commands.push(WorkerCommand::ResetVisualTracker);
-                                    actions.commands.push(WorkerCommand::EnterWatch {
-                                        client_id: c.client_id,
-                                    });
-                                }
-                            });
+                            }
                         }
-                    });
+                    }
+                    if c.leak_status != LeakStatus::Ok {
+                        if let Some(ref reason) = c.leak_reason {
+                            ui.add(
+                                egui::Label::new(
+                                    RichText::new(format!("{}: {reason}", c.leak_status.as_str()))
+                                        .small()
+                                        .color(pal.leak_color(c.leak_status)),
+                                )
+                                .wrap(),
+                            );
+                        }
+                    }
+                });
             }
         });
+
+    if let Some(cid) = inspect_client_id {
+        enter_watch_for_client(vm, cid, actions);
+    }
+
+    metrics
 }
 
 /// Renders the `AppWatch` screen (1-second monotonic refresh, 10,000-row virtualized history).
@@ -3085,7 +3303,13 @@ fn draw_error_banner(
         });
 }
 
-fn sort_header(ui: &mut Ui, vm: &mut GuiViewModel, title: &str, key: AppListSortKey, width: f32) {
+fn sort_header_cell(
+    ui: &mut Ui,
+    vm: &mut GuiViewModel,
+    title: &str,
+    tooltip: &str,
+    key: AppListSortKey,
+) {
     let arrow = if vm.sort_key == key {
         if vm.sort_descending {
             " ↓"
@@ -3095,32 +3319,13 @@ fn sort_header(ui: &mut Ui, vm: &mut GuiViewModel, title: &str, key: AppListSort
     } else {
         ""
     };
-    let resp = ui.add_sized(
-        [width, 18.0],
-        egui::Button::new(RichText::new(format!("{title}{arrow}")).strong()).frame(false),
-    );
-    if resp.clicked() {
-        vm.toggle_sort(key);
-    }
-}
-
-fn sort_header_auto(ui: &mut Ui, vm: &mut GuiViewModel, title: &str, key: AppListSortKey) {
-    let arrow = if vm.sort_key == key {
-        if vm.sort_descending {
-            " ↓"
-        } else {
-            " ↑"
-        }
-    } else {
-        ""
-    };
-    if ui
+    let resp = ui
         .add(
-            egui::Button::new(RichText::new(format!("{title}{arrow}")).small().strong())
+            egui::Button::new(RichText::new(format!("{title}{arrow}")).strong().small())
                 .frame(false),
         )
-        .clicked()
-    {
+        .on_hover_text(tooltip);
+    if resp.clicked() {
         vm.toggle_sort(key);
     }
 }
@@ -3291,6 +3496,145 @@ mod layout_tests {
                         r_reset.right() <= r_plus.left() + 0.5,
                         "{context}: zoom_reset must be left of zoom_plus"
                     );
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn app_list_table_headless_full_width_and_inspect_contained() {
+        use crate::gui::table::app_list_min_table_width_pt;
+        use display_inspector_core::{
+            AppResourceSummary, ClientListSnapshot, ContainerKind, DisplayServerInfo,
+            DisplayServerKind, ExtensionCapabilities, ProcessStatus,
+        };
+        use std::collections::BTreeMap;
+
+        let make_summary =
+            |id: u32, name: &str, status: ProcessStatus, leak: LeakStatus| AppResourceSummary {
+                app_name: name.to_owned(),
+                is_self: id == 0x0020_0000,
+                container: if id == 0x0060_0000 {
+                    ContainerKind::Flatpak
+                } else {
+                    ContainerKind::Native
+                },
+                client_id: id,
+                client_mask: 0x001f_ffff,
+                pid: Some(1000 + (id >> 20)),
+                process_identity: None,
+                process_status: status,
+                total_objects: 142,
+                pixmap_bytes: 2 * 1024 * 1024,
+                other_resource_bytes: 4096,
+                total_estimated_bytes: 2 * 1024 * 1024 + 4096,
+                leak_status: leak,
+                leak_reason: if leak == LeakStatus::Ok {
+                    None
+                } else {
+                    Some("Monotonic growth detected".to_owned())
+                },
+            };
+
+        let snap = ClientListSnapshot {
+            server: DisplayServerInfo {
+                kind: DisplayServerKind::Xorg,
+                display: Some(":0".to_owned()),
+                wayland_display: None,
+                xdg_session_type: Some("x11".to_owned()),
+                xdg_current_desktop: None,
+                xwayland_on_demand_idle: false,
+                vendor: "Test".to_owned(),
+                release_number: 1,
+                protocol_version: (11, 0),
+                resource_id_base: 0x0020_0000,
+                resource_id_mask: 0x001f_ffff,
+                extensions: ExtensionCapabilities::default(),
+                timestamp: "2026-12-27 01:45:00".to_owned(),
+                poll_duration_ms: 1,
+                warnings: Vec::new(),
+            },
+            clients: vec![
+                make_summary(
+                    0x0020_0000,
+                    "display-inspector",
+                    ProcessStatus::Running,
+                    LeakStatus::Ok,
+                ),
+                make_summary(
+                    0x0040_0000,
+                    "very-long-application-name-that-must-truncate-cleanly-without-pushing-inspect-offscreen",
+                    ProcessStatus::ExitedOrphaned,
+                    LeakStatus::OrphanedLeak,
+                ),
+                make_summary(
+                    0x0060_0000,
+                    "org.example.FlatpakApp",
+                    ProcessStatus::Sleeping,
+                    LeakStatus::SuspectedLeak,
+                ),
+            ],
+            details_by_client: BTreeMap::new(),
+        };
+
+        let min_w = app_list_min_table_width_pt();
+        let pal = Palette::for_theme(ThemeMode::Dark);
+        for lang in [Language::En, Language::Ru] {
+            for width in [min_w, 920.0, 1920.0] {
+                let mut vm = GuiViewModel::new(lang, false);
+                let mut actions = ViewActions::default();
+                let screen = Rect::from_min_max(egui::pos2(0.0, 0.0), egui::pos2(width, 600.0));
+                let ctx = egui::Context::default();
+                let mut metrics = AppListTableMetrics::default();
+
+                let raw = egui::RawInput {
+                    screen_rect: Some(screen),
+                    ..Default::default()
+                };
+                let _ = ctx.run(raw, |ctx| {
+                    egui::CentralPanel::default()
+                        .frame(Frame::NONE)
+                        .show(ctx, |ui| {
+                            let rows = filter_and_sort_clients(&snap, &vm);
+                            metrics =
+                                draw_app_list_table(ui, &mut vm, &snap, &rows, pal, &mut actions);
+                        });
+                });
+
+                assert!(
+                    (metrics.used_width - metrics.available_width).abs() <= 0.5,
+                    "width={width}, lang={lang:?}: used={} vs avail={}",
+                    metrics.used_width,
+                    metrics.available_width
+                );
+                assert!(
+                    (metrics.header_width - metrics.available_width).abs() <= 1.0,
+                    "width={width}, lang={lang:?}: header={} vs avail={}",
+                    metrics.header_width,
+                    metrics.available_width
+                );
+                assert_eq!(metrics.row_rects.len(), snap.clients.len());
+                assert_eq!(metrics.inspect_button_rects.len(), snap.clients.len());
+
+                for (i, r) in metrics.row_rects.iter().enumerate() {
+                    assert!(
+                        r.left() >= screen.left() - 0.5 && r.right() <= screen.right() + 0.5,
+                        "width={width}, lang={lang:?}: row {i} overflowed: {r:?} vs {screen:?}"
+                    );
+                }
+                for (i, br) in metrics.inspect_button_rects.iter().enumerate() {
+                    assert!(
+                        br.left() >= screen.left() - 0.5 && br.right() <= screen.right() + 0.5,
+                        "width={width}, lang={lang:?}: Inspect button {i} overflowed: {br:?} vs {screen:?}"
+                    );
+                }
+                for i in 0..metrics.row_rects.len() {
+                    for j in (i + 1)..metrics.row_rects.len() {
+                        assert!(
+                            !rects_overlap(metrics.row_rects[i], metrics.row_rects[j], 0.5),
+                            "width={width}, lang={lang:?}: rows {i} and {j} overlap"
+                        );
+                    }
                 }
             }
         }

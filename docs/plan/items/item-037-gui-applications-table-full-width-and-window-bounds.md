@@ -1,7 +1,7 @@
 # Задача 037: [GUI / Приложения] Исправление таблицы приложений на всю ширину окна (AppList), закреплённая кнопка «Inspect» и контроль минимального размера окна
 
 - **Приоритет:** Наивысший
-- **Статус:** Not finished
+- **Статус:** Finished
 - **Зависимости:** `035`, `036`
 
 ## Цель
@@ -55,12 +55,19 @@
 - Обновлять `vm.layout_diagnostics` фактическими ширинами колонок `AppList` для отображения в `Debug` drawer (включая проверку `overflow_pt == 0.0`).
 
 ## Тестирование и критерии приёмки
-- [ ] Юнит-тесты спецификации `APP_LIST_COLUMNS` в `src/gui/views.rs` / `src/gui/table.rs`:
+- [x] Юнит-тесты спецификации `APP_LIST_COLUMNS` в `src/gui/views.rs` / `src/gui/table.rs`:
   - для ширин `min_table_width`, `780.0`, `980.0`, `1200.0`, `1920.0`, `2560.0 pt` сумма ширин + отступы + скроллбар **равна** `available_width` (допуск `<= 0.5 pt`, переполнение `0.0`);
   - правый край колонки `Inspect` всегда строго `<= available_width` и её ширина `>= INSPECT_COL_MIN_WIDTH`;
   - минимальный размер окна (`compute_min_window_size_px`) гарантирует `min_avail_width >= app_list_min_table_width`.
-- [ ] Headless `egui::Context::run` тест (на базе харнесса из `036`) проверяет `draw_app_list_view` на минимальном, дефолтном и широком окнах: ноль наложений колонок/виджетов и кнопка `Inspect` строго внутри экрана.
-- [ ] При запуске на дефолтном окне таблица `AppList` сразу занимает 100% ширины окна (не обрывается посередине).
-- [ ] При увеличении и максимизации окна колонки плавно расширяются на всю ширину, а кнопки `Inspect` остаются полностью видимыми у правого края.
-- [ ] При попытке сжать окно до минимума вёрстка `AppList`, шапки и карточки здоровья сервера остаётся целой и читаемой.
-- [ ] Все проверки `./scripts/check.sh` проходят без ошибок.
+- [x] Headless `egui::Context::run` тест (на базе харнесса из `036`) проверяет `draw_app_list_view` на минимальном, дефолтном и широком окнах: ноль наложений колонок/виджетов и кнопка `Inspect` строго внутри экрана.
+- [x] При запуске на дефолтном окне таблица `AppList` сразу занимает 100% ширины окна (не обрывается посередине).
+- [x] При увеличении и максимизации окна колонки плавно расширяются на всю ширину, а кнопки `Inspect` остаются полностью видимыми у правого края.
+- [x] При попытке сжать окно до минимума вёрстка `AppList`, шапки и карточки здоровья сервера остаётся целой и читаемой.
+- [x] Все проверки `./scripts/check.sh` проходят без ошибок.
+
+## Итоги реализации и верификации
+- В `src/gui/table.rs` определены `INSPECT_COL_MIN_WIDTH` (`68.0 pt`), `APP_LIST_TABLE_PARAMS`, `APP_LIST_COLUMNS` (9 колонок) и `app_list_min_table_width_pt()` (`706.0 pt`), напрямую подключённый к `compute_min_window_size_pt()`. В `RowStyle` добавлено поле `hover_fill`, а в `draw_table_row` рамка (`stroke`) переведена на `StrokeKind::Inside`, чтобы ширина шапки пиксель-в-пиксель совпадала с шириной строк тела (`706.0 == 706.0`).
+- В `src/gui/views.rs` удалено ветвление `compact_rows = avail_w < 980.0` и ручные доли колонок; таблица `AppList` переведена на `draw_table_header` + `draw_table_row_fixed_height` с локализованными заголовками (`RU`/`EN`), кликабельной сортировкой `↑`/`↓`, двойным кликом по строке, подсветкой наведения, zebra striping, расширенным hover-tooltip и пустым состоянием с кнопками сброса фильтра. Поле поиска ограничено `clamp(120.0, 250.0)`.
+- В `src/gui/viewmodel.rs` добавлен расчёт `LayoutDiagnostics::last_table_overflow_pt()` и вывод `overflow={:.1}pt` в Debug drawer.
+- Добавлены тесты `app_list_columns_fill_100_percent_and_preserve_inspect_column` (`src/gui/table.rs`) и headless-тест `app_list_table_headless_full_width_and_inspect_contained` (`src/gui/views.rs`).
+- `./scripts/check.sh`: `10/10 PASS` (exit 0; `cargo fmt`, `cargo clippy` с `--all-features` и `--no-default-features`, 61 unit-тест в bin + тесты core/E2E, гигиена/ссылки, `desktop-file-validate`, `appstreamcli`, `shellcheck`, сборка `bin/display-inspector` и smoke/local-host matrix `PASS=3 SKIP=5 FAIL=0`).

@@ -24,9 +24,38 @@ pub const PANEL_CHROME_PAD_Y_PT: f32 = 96.0;
 
 /// Single source of truth for minimum widths (in egui points) across all GUI views.
 pub const TOP_BAR_MIN_WIDTH_PT: f32 = 640.0;
-pub const APP_LIST_MIN_TABLE_WIDTH_PT: f32 = 680.0;
 pub const APP_WATCH_MIN_WIDTH_PT: f32 = 660.0;
 pub const SYSTEM_DISPLAY_MIN_TABLE_WIDTH_PT: f32 = 680.0;
+
+/// Guaranteed minimum width (in egui points) for the right-pinned `Inspect` action column.
+pub const INSPECT_COL_MIN_WIDTH: f32 = 68.0;
+
+/// Shared spacing parameters for the `AppList` table (header and body rows).
+pub const APP_LIST_TABLE_PARAMS: TableLayoutParams = TableLayoutParams {
+    col_gap: 6.0,
+    frame_h_margin: 6.0,
+    reserve_scrollbar: true,
+};
+
+/// Declarative column specification for the `AppList` table (single source of truth).
+pub const APP_LIST_COLUMNS: &[ColumnSpec] = &[
+    ColumnSpec::flex("app_name", 100.0, None, 3.0, ColumnAlign::Left),
+    ColumnSpec::fixed("pid", 48.0, ColumnAlign::Right),
+    ColumnSpec::fixed("client_id", 80.0, ColumnAlign::Right),
+    ColumnSpec::flex("status", 66.0, Some(126.0), 1.0, ColumnAlign::Left),
+    ColumnSpec::fixed("objects", 52.0, ColumnAlign::Right),
+    ColumnSpec::fixed("mem", 60.0, ColumnAlign::Right),
+    ColumnSpec::flex("top_resource", 78.0, Some(170.0), 1.5, ColumnAlign::Left),
+    ColumnSpec::fixed("leak_verdict", 80.0, ColumnAlign::Center),
+    ColumnSpec::fixed("action", INSPECT_COL_MIN_WIDTH, ColumnAlign::Center),
+];
+
+/// Minimum width (in egui points) required to render `APP_LIST_COLUMNS` without clipping.
+#[must_use]
+pub fn app_list_min_table_width_pt() -> f32 {
+    let min_sum: f32 = APP_LIST_COLUMNS.iter().map(|c| c.min_width).sum();
+    min_sum + APP_LIST_TABLE_PARAMS.total_overhead(APP_LIST_COLUMNS.len())
+}
 
 /// Minimum readable content area height (in egui points).
 pub const MIN_CONTENT_HEIGHT_PT: f32 = 420.0;
@@ -45,7 +74,7 @@ pub const SAFE_DEFAULT_WINDOW_MAX_H_PX: f32 = 960.0;
 #[must_use]
 pub fn compute_min_window_size_pt() -> [f32; 2] {
     let min_w = TOP_BAR_MIN_WIDTH_PT
-        .max(APP_LIST_MIN_TABLE_WIDTH_PT)
+        .max(app_list_min_table_width_pt())
         .max(APP_WATCH_MIN_WIDTH_PT)
         .max(SYSTEM_DISPLAY_MIN_TABLE_WIDTH_PT)
         + PANEL_CHROME_PAD_X_PT;
@@ -337,6 +366,7 @@ pub fn solve_column_widths(
 #[derive(Debug, Clone, Copy)]
 pub struct RowStyle {
     pub fill: Color32,
+    pub hover_fill: Option<Color32>,
     pub stroke: Stroke,
     pub corner_radius: CornerRadius,
     pub v_margin: i8,
@@ -349,6 +379,7 @@ impl RowStyle {
     pub const fn flat(fill: Color32, v_margin: i8) -> Self {
         Self {
             fill,
+            hover_fill: None,
             stroke: Stroke::NONE,
             corner_radius: CornerRadius::ZERO,
             v_margin,
@@ -417,7 +448,6 @@ where
 
     let inner = Frame::new()
         .fill(style.fill)
-        .stroke(style.stroke)
         .corner_radius(style.corner_radius)
         .inner_margin(Margin {
             left: h_margin,
@@ -451,6 +481,15 @@ where
             });
         });
 
+    if style.stroke.width > 0.0 {
+        ui.painter().rect_stroke(
+            inner.response.rect,
+            style.corner_radius,
+            style.stroke,
+            egui::StrokeKind::Inside,
+        );
+    }
+
     inner.response.rect.width()
 }
 
@@ -481,10 +520,16 @@ where
     );
 
     if ui.is_rect_visible(rect) {
+        let is_hovered = ui.rect_contains_pointer(rect);
+        let fill = if is_hovered {
+            style.hover_fill.unwrap_or(style.fill)
+        } else {
+            style.fill
+        };
         ui.painter().rect(
             rect,
             style.corner_radius,
-            style.fill,
+            fill,
             style.stroke,
             egui::StrokeKind::Inside,
         );
@@ -842,7 +887,8 @@ mod tests {
     #[test]
     fn window_size_calculations_cover_min_table_widths() {
         let min_pt = compute_min_window_size_pt();
-        assert!(min_pt[0] >= APP_LIST_MIN_TABLE_WIDTH_PT + PANEL_CHROME_PAD_X_PT);
+        let app_list_min = app_list_min_table_width_pt();
+        assert!(min_pt[0] >= app_list_min + PANEL_CHROME_PAD_X_PT);
         assert!(min_pt[0] >= SYSTEM_DISPLAY_MIN_TABLE_WIDTH_PT + PANEL_CHROME_PAD_X_PT);
         assert!(min_pt[1] >= MIN_CONTENT_HEIGHT_PT + PANEL_CHROME_PAD_Y_PT);
 
@@ -853,6 +899,48 @@ mod tests {
             assert!(min_px[1] <= def_px[1]);
             assert!(min_px[0] <= SAFE_MIN_WINDOW_MAX_W_PX);
             assert!(min_px[1] <= SAFE_MIN_WINDOW_MAX_H_PX);
+        }
+    }
+
+    #[test]
+    fn app_list_columns_fill_100_percent_and_preserve_inspect_column() {
+        let min_w = app_list_min_table_width_pt();
+        let overhead = APP_LIST_TABLE_PARAMS.total_overhead(APP_LIST_COLUMNS.len());
+
+        for avail in [min_w, 780.0, 980.0, 1200.0, 1920.0, 2560.0] {
+            let widths = solve_column_widths(avail, APP_LIST_COLUMNS, APP_LIST_TABLE_PARAMS);
+            assert_eq!(widths.len(), APP_LIST_COLUMNS.len());
+
+            let used = widths.iter().sum::<f32>() + overhead;
+            assert!(
+                (used - avail).abs() <= 0.5,
+                "avail={avail}: expected used ({used}) == avail within 0.5 pt"
+            );
+            assert!(
+                (used - avail).max(0.0) <= 0.01 || used <= avail + 0.5,
+                "avail={avail}: overflow detected: used={used}"
+            );
+
+            let action_idx = APP_LIST_COLUMNS.len() - 1;
+            assert!(
+                widths[action_idx] >= INSPECT_COL_MIN_WIDTH - 0.1,
+                "avail={avail}: Inspect col too narrow: {}",
+                widths[action_idx]
+            );
+
+            let mut x = APP_LIST_TABLE_PARAMS.frame_h_margin;
+            for (i, &w) in widths.iter().enumerate() {
+                if i > 0 {
+                    x += APP_LIST_TABLE_PARAMS.col_gap;
+                }
+                x += w;
+            }
+            let right_edge_with_reserve =
+                x + APP_LIST_TABLE_PARAMS.frame_h_margin + APP_LIST_TABLE_PARAMS.scrollbar_width();
+            assert!(
+                right_edge_with_reserve <= avail + 0.5,
+                "avail={avail}: right edge {right_edge_with_reserve} exceeds available width"
+            );
         }
     }
 }
