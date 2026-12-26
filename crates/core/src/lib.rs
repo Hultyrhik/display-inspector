@@ -25,6 +25,7 @@ pub mod display_discovery;
 pub mod error;
 pub mod export;
 pub mod fixtures;
+pub mod gpu_wayland;
 pub mod history;
 pub mod i18n;
 pub mod leak;
@@ -68,6 +69,16 @@ pub use fixtures::{
     DemoLeakConfig, DemoLeakResource, DemoLeakSummary, TestAppCategory, TestAppConfig,
     TestAppRunSummary, TestAppScenario, DEFAULT_MAX_HOLD_MS, DEFAULT_MAX_HOLD_SECS,
     DEFAULT_MAX_OBJECTS, DEFAULT_MAX_PIXMAP_BYTES, DEMO_LEAK_APP_NAME,
+};
+pub use gpu_wayland::{
+    build_native_wayland_client_id, build_wayland_detailed_snapshot,
+    collect_compositor_dmabuf_inodes, collect_process_gpu_wayland_metrics,
+    discover_native_wayland_clients, find_wayland_socket_paths, is_dmabuf_fd_target,
+    is_drm_fd_target, is_synthetic_wayland_client_id, load_wayland_socket_inodes,
+    parse_dmabuf_fdinfo, parse_drm_fdinfo, parse_drm_size_value, parse_proc_net_unix,
+    parse_socket_inode, pid_from_synthetic_wayland_client_id, poll_single_native_wayland_client,
+    read_kernel_release, ClientProtocol, DmaBufInfo, DrmFdInfo, GpuAccessStatus, GpuWaylandMetrics,
+    NativeWaylandClient, UnixSocketEntry, MAX_FDS_PER_PROCESS, SYNTHETIC_WAYLAND_CLIENT_BIT,
 };
 pub use history::{
     validate_max_records, HistoryBuffer, HistoryCompactionReport, ProcessStaticMeta,

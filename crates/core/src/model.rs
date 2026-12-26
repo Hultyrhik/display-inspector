@@ -8,6 +8,8 @@ use std::path::PathBuf;
 use std::sync::Arc;
 use std::time::Duration;
 
+use crate::gpu_wayland::{ClientProtocol, GpuWaylandMetrics};
+
 /// Default socket I/O timeout protecting against frozen X servers or GPU hangs (ADR-002).
 pub const DEFAULT_IO_TIMEOUT: Duration = Duration::from_secs(3);
 
@@ -410,6 +412,8 @@ pub struct AppResourceSummary {
     /// Marks `display-inspector`'s own X11 connection (`[self]`); excluded from auto-leak alerts.
     pub is_self: bool,
     pub container: ContainerKind,
+    /// Display server protocol (`[X11]`, `[XWayland]`, or `[Wayland]`).
+    pub protocol: ClientProtocol,
     /// Client XID base (e.g. `0x02400000`).
     pub client_id: u32,
     /// Client XID resource mask (e.g. `0x001fffff`).
@@ -480,6 +484,8 @@ pub struct AppDetailedSnapshot {
     pub debug_notes: Vec<String>,
     /// Reserved hook for task `014` (`RECORD` XID trace summary) to keep the model extensible.
     pub trace_summary: Option<TraceSummary>,
+    /// Optional pure-Rust GPU / DRM / DMA-BUF / Wayland socket metrics (task `016`).
+    pub gpu_metrics: Option<GpuWaylandMetrics>,
 }
 
 impl AppDetailedSnapshot {
@@ -590,6 +596,7 @@ mod tests {
             app_name: "display-inspector".to_owned(),
             is_self: true,
             container: ContainerKind::Flatpak,
+            protocol: ClientProtocol::X11,
             client_id: 0x0240_0000,
             client_mask: 0x001f_ffff,
             pid: Some(1234),

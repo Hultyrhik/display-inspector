@@ -722,6 +722,7 @@ mod tests {
                 app_name: "demo".to_owned(),
                 is_self: false,
                 container: ContainerKind::Native,
+                protocol: display_inspector_core::ClientProtocol::X11,
                 client_id: 0x0040_0000,
                 client_mask: 0x001f_ffff,
                 pid: Some(123),
@@ -767,6 +768,7 @@ mod tests {
             open_x11_sockets: Vec::new(),
             debug_notes: Vec::new(),
             trace_summary: None,
+            gpu_metrics: None,
         }
     }
 

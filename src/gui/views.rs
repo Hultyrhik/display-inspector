@@ -831,9 +831,9 @@ fn draw_app_list_table(
                     |ui, col_idx, _spec| match col_idx {
                         0 => {
                             let label = if let Some(badge) = c.container.badge() {
-                                format!("{} [{badge}]", c.display_name())
+                                format!("{} [{badge}] {}", c.display_name(), c.protocol.badge())
                             } else {
-                                c.display_name()
+                                format!("{} {}", c.display_name(), c.protocol.badge())
                             };
                             ui.add(egui::Label::new(RichText::new(label).strong()).truncate());
                         }
@@ -1367,6 +1367,66 @@ pub fn draw_app_watch_view(
                     }
                 }
             });
+
+            if record.gpu_dmabuf_fd_count > 0
+                || record.gpu_unique_dmabuf_bytes > 0
+                || record.gpu_drm_vram_bytes > 0
+                || record.gpu_drm_gtt_bytes > 0
+                || record.gpu_drm_system_bytes > 0
+                || display_inspector_core::is_synthetic_wayland_client_id(record.meta.client_id)
+            {
+                ui.add_space(4.0);
+                ui.horizontal_wrapped(|ui| {
+                    ui.label(RichText::new("GPU / DRM / DMA-BUF:").strong().small());
+                    if display_inspector_core::is_synthetic_wayland_client_id(record.meta.client_id)
+                    {
+                        ui.label(
+                            RichText::new(
+                                "[Wayland] Native client (no X11 XIDs; monitoring via /proc)",
+                            )
+                            .small()
+                            .color(pal.accent),
+                        );
+                    }
+                    draw_kpi_chip(
+                        ui,
+                        pal,
+                        "DMA-BUF FDs",
+                        &format!(
+                            "{} ({})",
+                            record.gpu_dmabuf_fd_count,
+                            format_bytes_compact(record.gpu_unique_dmabuf_bytes)
+                        ),
+                        pal.text_primary,
+                    );
+                    if record.gpu_drm_vram_bytes > 0
+                        || record.gpu_drm_gtt_bytes > 0
+                        || record.gpu_drm_system_bytes > 0
+                    {
+                        draw_kpi_chip(
+                            ui,
+                            pal,
+                            "DRM VRAM",
+                            &format_bytes_compact(record.gpu_drm_vram_bytes),
+                            pal.text_primary,
+                        );
+                        draw_kpi_chip(
+                            ui,
+                            pal,
+                            "DRM GTT",
+                            &format_bytes_compact(record.gpu_drm_gtt_bytes),
+                            pal.text_primary,
+                        );
+                        draw_kpi_chip(
+                            ui,
+                            pal,
+                            "DRM System",
+                            &format_bytes_compact(record.gpu_drm_system_bytes),
+                            pal.text_primary,
+                        );
+                    }
+                });
+            }
 
             ui.add_space(6.0);
 
@@ -4836,6 +4896,7 @@ mod layout_tests {
                 } else {
                     ContainerKind::Native
                 },
+                protocol: display_inspector_core::ClientProtocol::X11,
                 client_id: id,
                 client_mask: 0x001f_ffff,
                 pid: Some(1000 + (id >> 20)),
@@ -4993,6 +5054,7 @@ mod layout_tests {
                 app_name: "demo-app".to_owned(),
                 is_self: false,
                 container: ContainerKind::Native,
+                protocol: display_inspector_core::ClientProtocol::X11,
                 client_id: 0x0040_0000,
                 client_mask: 0x001f_ffff,
                 pid: Some(4242),
@@ -5046,6 +5108,7 @@ mod layout_tests {
             open_x11_sockets: Vec::new(),
             debug_notes: Vec::new(),
             trace_summary: None,
+            gpu_metrics: None,
         };
 
         let pal = Palette::for_theme(ThemeMode::Dark);

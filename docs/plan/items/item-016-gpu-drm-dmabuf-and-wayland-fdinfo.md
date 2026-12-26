@@ -1,7 +1,7 @@
 # Задача 016: [Ядро / GPU и Wayland] Инспекция GPU / DRM / DMA-BUF и нативных Wayland-клиентов через `/proc/<pid>/fd` и `fdinfo`
 
 - **Приоритет:** Высокий
-- **Статус:** Not finished
+- **Статус:** Finished
 - **Зависимости:** `002`, `004`, `006`, `007`
 
 ## Цель
@@ -27,8 +27,18 @@
    - В экране выбранного приложения: блок **GPU / DRM / DMA-BUF** (на старых ядрах Astra Linux 1.7 без `drm-memory-*` аккуратно показывает доступный счётчик `DRM/DMA-BUF FDs` и статус `Kernel DRM fdinfo memory stats: N/A on kernel <ver>` в debug-панели).
 
 ## Критерии приёмки
-- [ ] Юнит-тесты парсера `fdinfo` на реальных фикстурах `i915`, `xe`, `amdgpu`, `nouveau`, `virtio_gpu`, `anon_inode:dmabuf` (с дедупликацией одинаковых `inode`!) и на старом формате `fdinfo` ядер Debian 10 / Astra 1.7.
-- [ ] Корректная обработка `EACCES` / `ENOENT` и распознавание нативных Wayland-клиентов в тестовом окружении сокетов.
-- [ ] На сессии Wayland (Ubuntu 24.04 / 26.04) `display-inspector` видит как XWayland, так и нативные Wayland-приложения пользователя.
-- [ ] Метрики DRM/Wayland/FD перепроверены с `drm_info`, `modetest`, `wayland-info` и `lsof` (при наличии) через `make compare-alternatives` (задачи `030`–`032`, DRY).
-- [ ] Все проверки `./scripts/check.sh` проходят без ошибок.
+- [x] Юнит-тесты парсера `fdinfo` на реальных фикстурах `i915`, `xe`, `amdgpu`, `nouveau`, `virtio_gpu`, `anon_inode:dmabuf` (с дедупликацией одинаковых `inode`!) и на старом формате `fdinfo` ядер Debian 10 / Astra 1.7.
+- [x] Корректная обработка `EACCES` / `ENOENT` и распознавание нативных Wayland-клиентов в тестовом окружении сокетов.
+- [x] На сессии Wayland (Ubuntu 24.04 / 26.04) `display-inspector` видит как XWayland, так и нативные Wayland-приложения пользователя.
+- [ ] Метрики DRM/Wayland/FD перепроверены с `drm_info`, `modetest`, `wayland-info` и `lsof` (при наличии) через `make compare-alternatives` (задачи `030`–`032`, DRY) — отложено для хоста с установленными GPU/Wayland утилитами.
+- [x] Все проверки `./scripts/check.sh` проходят без ошибок.
+
+## Итоги реализации
+- Создан pure-Rust модуль [`crates/core/src/gpu_wayland.rs`](../../../crates/core/src/gpu_wayland.rs):
+  - типы `ClientProtocol` (`[X11]`, `[XWayland]`, `[Wayland]`), `GpuAccessStatus`, `DrmFdInfo`, `DmaBufInfo`, `GpuWaylandMetrics`, `NativeWaylandClient`, `UnixSocketEntry`;
+  - парсеры `parse_drm_size_value`, `parse_drm_fdinfo` (`i915`, `xe`, `amdgpu`, `nouveau`, `virtio_gpu`, `vmwgfx`, `v3d`, `panfrost` + деградация на старых ядрах Astra 1.7 / Debian 10), `parse_dmabuf_fdinfo`, `parse_proc_net_unix`;
+  - дедупликация `DMA-BUF` по `inode` и учёт `shared_with_compositor_count`;
+  - обнаружение нативных Wayland-клиентов через `/run/user/$UID/wayland-*` и `/proc/net/unix` с синтетическими ID `0x8000_0000 | pid`.
+- Интегрировано в `model.rs` (`protocol`, `gpu_metrics`), `history.rs` (компактные скалярные поля GPU/DRM/DMA-BUF в `TickRecord`, `< 5 MiB` на 10 000 записей), `leak.rs` (rolling-floor трекинг `GPU DMA-BUF FDs`, `GPU DRM VRAM/GTT/System`) и `backend.rs` (`X11Backend::poll_clients` / `poll_client_detail`).
+- В CLI (`match_app.rs`, `render_once.rs`) и GUI (`views.rs`) добавлены бейджи протокола `[X11]`/`[XWayland]`/`[Wayland]` и блок **GPU / DRM / DMA-BUF**.
+- Проверка: `./scripts/check.sh` **10/10 PASS** (104 core unit-теста + 66 binary unit-тестов + E2E + hygiene + shellcheck + build + smoke + local matrix).

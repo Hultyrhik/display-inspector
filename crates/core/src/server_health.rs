@@ -518,6 +518,7 @@ mod tests {
             app_name: name.to_owned(),
             is_self: false,
             container: ContainerKind::Native,
+            protocol: crate::gpu_wayland::ClientProtocol::X11,
             client_id,
             client_mask: 0x001f_ffff,
             pid: Some(100 + client_id),
@@ -717,6 +718,7 @@ mod tests {
                 open_x11_sockets: Vec::new(),
                 debug_notes: Vec::new(),
                 trace_summary: None,
+                gpu_metrics: None,
             },
         );
         let snap = ClientListSnapshot {

@@ -364,6 +364,12 @@ pub struct TickRecord {
     pub pixmap_bytes: u64,
     pub total_estimated_bytes: u64,
     pub vm_rss_bytes: u64,
+    /// Compact GPU/DRM/DMA-BUF scalars tracked per tick (task `016`).
+    pub gpu_dmabuf_fd_count: u32,
+    pub gpu_unique_dmabuf_bytes: u64,
+    pub gpu_drm_vram_bytes: u64,
+    pub gpu_drm_gtt_bytes: u64,
+    pub gpu_drm_system_bytes: u64,
     pub delta_total_objects: i64,
     pub delta_total_bytes: i64,
     /// Dense slice sorted by [`ResourceTypeId`].
@@ -818,6 +824,23 @@ impl HistoryBuffer {
             .and_then(|c| u8::try_from(c as u32).ok())
             .unwrap_or(0);
 
+        let (
+            gpu_dmabuf_fd_count,
+            gpu_unique_dmabuf_bytes,
+            gpu_drm_vram_bytes,
+            gpu_drm_gtt_bytes,
+            gpu_drm_system_bytes,
+        ) = match &snapshot.gpu_metrics {
+            Some(g) => (
+                g.dmabuf_fd_count,
+                g.unique_dmabuf_bytes,
+                g.drm_vram_bytes,
+                g.drm_gtt_bytes,
+                g.drm_system_bytes,
+            ),
+            None => (0, 0, 0, 0, 0),
+        };
+
         let record = TickRecord {
             sequence_no: self.next_sequence_no,
             unix_secs,
@@ -830,6 +853,11 @@ impl HistoryBuffer {
             pixmap_bytes: snapshot.summary.pixmap_bytes,
             total_estimated_bytes: snapshot.summary.total_estimated_bytes,
             vm_rss_bytes: snapshot.vm_rss_bytes.unwrap_or(0),
+            gpu_dmabuf_fd_count,
+            gpu_unique_dmabuf_bytes,
+            gpu_drm_vram_bytes,
+            gpu_drm_gtt_bytes,
+            gpu_drm_system_bytes,
             delta_total_objects,
             delta_total_bytes,
             resources: compacted.into_boxed_slice(),
@@ -989,6 +1017,7 @@ mod tests {
                 app_name: "demo-app".to_owned(),
                 is_self: false,
                 container: ContainerKind::Native,
+                protocol: crate::gpu_wayland::ClientProtocol::X11,
                 client_id: 0x0240_0000,
                 client_mask: 0x001f_ffff,
                 pid: Some(4242),
@@ -1058,6 +1087,7 @@ mod tests {
             open_x11_sockets: vec!["/tmp/.X11-unix/X0".to_owned()],
             debug_notes: Vec::new(),
             trace_summary: None,
+            gpu_metrics: None,
         }
     }
 

@@ -1479,6 +1479,7 @@ mod tests {
             app_name: app_name.to_owned(),
             is_self: false,
             container: ContainerKind::Native,
+            protocol: crate::gpu_wayland::ClientProtocol::X11,
             client_id,
             client_mask: 0x001f_ffff,
             pid: Some(pid),
@@ -1538,6 +1539,7 @@ mod tests {
             open_x11_sockets: Vec::new(),
             debug_notes: Vec::new(),
             trace_summary: None,
+            gpu_metrics: None,
         }
     }
 

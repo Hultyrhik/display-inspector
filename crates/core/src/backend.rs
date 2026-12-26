@@ -32,6 +32,12 @@ use crate::display_discovery::{read_matching_xauth_entry, resolve_xauthority_for
 #[cfg(test)]
 use crate::display_discovery::{read_xauth_bytes, MAX_XAUTH_FIELD_BYTES};
 use crate::error::InspectorError;
+use crate::gpu_wayland::{
+    build_wayland_detailed_snapshot, collect_process_gpu_wayland_metrics,
+    discover_native_wayland_clients, find_wayland_socket_paths, load_wayland_socket_inodes,
+    pid_from_synthetic_wayland_client_id, poll_single_native_wayland_client, read_kernel_release,
+    ClientProtocol,
+};
 use crate::leak::LeakDetector;
 use crate::logging::current_timestamp_utc;
 use crate::model::{
@@ -1193,12 +1199,42 @@ impl X11Backend {
                 is_server_slot,
             );
 
+            let protocol = match self.server_kind {
+                DisplayServerKind::XWayland => ClientProtocol::XWayland,
+                _ => ClientProtocol::X11,
+            };
+
+            let gpu_metrics = if self.is_local_connection {
+                resolved_pid.pid.map(|pid| {
+                    let proc_root = Path::new("/proc");
+                    let wayland_paths = find_wayland_socket_paths(None);
+                    let wayland_inodes = load_wayland_socket_inodes(proc_root, &wayland_paths);
+                    let (m, _) = collect_process_gpu_wayland_metrics(
+                        proc_root,
+                        pid,
+                        &HashSet::new(),
+                        &wayland_inodes,
+                    );
+                    if m.drm_fd_count > 0 && !m.has_drm_memory_stats {
+                        let kver =
+                            read_kernel_release(proc_root).unwrap_or_else(|| "unknown".to_owned());
+                        debug_notes.push(format!(
+                            "Kernel DRM fdinfo memory stats: N/A on kernel {kver}"
+                        ));
+                    }
+                    m
+                })
+            } else {
+                None
+            };
+
             let summary = AppResourceSummary {
                 app_name,
                 is_self,
                 container: proc_details
                     .map(|d| d.container)
                     .unwrap_or(ContainerKind::Native),
+                protocol,
                 client_id,
                 client_mask: raw.client.resource_mask,
                 pid: resolved_pid.pid,
@@ -1231,6 +1267,7 @@ impl X11Backend {
                     .unwrap_or_default(),
                 debug_notes,
                 trace_summary: None,
+                gpu_metrics,
             };
 
             if let Some(prev) = self.prev_details.get(&client_id) {
@@ -1281,8 +1318,39 @@ impl DisplayBackend for X11Backend {
             .map_err(|e| map_reply_error(e, &display_label, timeout_ms))?;
 
         let mut warnings = Vec::new();
-        let detailed_list =
+        let mut detailed_list =
             self.poll_selected_clients(&clients_reply.clients, None, &mut warnings)?;
+
+        // Append native Wayland clients when inspecting a local session with Wayland sockets (task 016).
+        if self.is_local_connection {
+            let wayland_paths = find_wayland_socket_paths(None);
+            if !wayland_paths.is_empty() {
+                let proc_root = Path::new("/proc");
+                let x11_pids: HashSet<u32> =
+                    detailed_list.iter().filter_map(|d| d.summary.pid).collect();
+                let kernel_release = read_kernel_release(proc_root);
+                let timestamp = current_timestamp_utc();
+                let elapsed_secs = self.started_at.elapsed().as_secs();
+                for wl_client in
+                    discover_native_wayland_clients(proc_root, &wayland_paths, &x11_pids, &[])
+                {
+                    let mut detail = build_wayland_detailed_snapshot(
+                        &wl_client,
+                        timestamp.clone(),
+                        kernel_release.as_deref(),
+                    );
+                    let cid = detail.summary.client_id;
+                    if let Some(prev) = self.prev_details.get(&cid) {
+                        detail.apply_deltas_from(prev);
+                    }
+                    let _ = self
+                        .detector
+                        .evaluate_client(&mut detail, elapsed_secs, true);
+                    self.prev_details.insert(cid, detail.clone());
+                    detailed_list.push(detail);
+                }
+            }
+        }
 
         let active_ids: HashSet<u32> = detailed_list.iter().map(|d| d.summary.client_id).collect();
         self.prev_details.retain(|id, _| active_ids.contains(id));
@@ -1308,6 +1376,32 @@ impl DisplayBackend for X11Backend {
         &mut self,
         client_id: u32,
     ) -> Result<Option<AppDetailedSnapshot>, InspectorError> {
+        if let Some(wl_pid) = pid_from_synthetic_wayland_client_id(client_id) {
+            let proc_root = Path::new("/proc");
+            let wayland_paths = find_wayland_socket_paths(None);
+            let timestamp = current_timestamp_utc();
+            let Some(mut detail) = poll_single_native_wayland_client(
+                proc_root,
+                wl_pid,
+                &wayland_paths,
+                &[],
+                timestamp,
+            ) else {
+                self.prev_details.remove(&client_id);
+                let _ = self.detector.record_client_vanished(client_id);
+                return Ok(None);
+            };
+            if let Some(prev) = self.prev_details.get(&client_id) {
+                detail.apply_deltas_from(prev);
+            }
+            let elapsed_secs = self.started_at.elapsed().as_secs();
+            let _ = self
+                .detector
+                .evaluate_client(&mut detail, elapsed_secs, true);
+            self.prev_details.insert(client_id, detail.clone());
+            return Ok(Some(detail));
+        }
+
         let display_label = self.target.display_label();
         let timeout_ms = self.timeout_ms();
 

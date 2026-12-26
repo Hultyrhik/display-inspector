@@ -380,6 +380,8 @@ pub fn format_client_badge_name(client: &AppResourceSummary) -> String {
             out.push(']');
         }
     }
+    out.push(' ');
+    out.push_str(client.protocol.badge());
     out
 }
 
@@ -440,6 +442,7 @@ mod tests {
             app_name: name.to_owned(),
             is_self,
             container: ContainerKind::Native,
+            protocol: display_inspector_core::ClientProtocol::X11,
             client_id,
             client_mask: 0x001f_ffff,
             pid,
@@ -479,6 +482,7 @@ mod tests {
             open_x11_sockets: Vec::new(),
             debug_notes: Vec::new(),
             trace_summary: None,
+            gpu_metrics: None,
         };
         (summary, detail)
     }

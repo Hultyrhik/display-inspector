@@ -552,6 +552,31 @@ impl LeakDetector {
             }
         }
 
+        // --- Real-time Rolling-Floor Detector for GPU / DRM / DMA-BUF metrics (task 016) ---
+        if let Some(gpu) = &detail.gpu_metrics {
+            let gpu_series: [(&str, u64, u64); 4] = [
+                (
+                    "GPU DMA-BUF FDs",
+                    u64::from(gpu.dmabuf_fd_count),
+                    gpu.unique_dmabuf_bytes,
+                ),
+                ("GPU DRM VRAM", 0, gpu.drm_vram_bytes),
+                ("GPU DRM GTT", 0, gpu.drm_gtt_bytes),
+                ("GPU DRM System", 0, gpu.drm_system_bytes),
+            ];
+            for (label, count, bytes) in gpu_series {
+                if count == 0 && bytes == 0 {
+                    continue;
+                }
+                let kind = ResourceKind::Other(std::sync::Arc::from(label));
+                let entry = tracker.series.entry(kind.clone()).or_default();
+                entry.push(elapsed_secs, count, bytes, &self.config);
+                if let Some((status, reason)) = entry.evaluate(&kind, &self.config) {
+                    assessment.raise(status, reason);
+                }
+            }
+        }
+
         // Update tracker lifecycle memory.
         tracker.was_alive = is_live_process;
         if current_identity.is_some() {
@@ -667,6 +692,7 @@ mod tests {
                 app_name: "test-app".to_owned(),
                 is_self,
                 container: ContainerKind::Native,
+                protocol: crate::gpu_wayland::ClientProtocol::X11,
                 client_id,
                 client_mask: 0x001f_ffff,
                 pid,
@@ -706,6 +732,7 @@ mod tests {
             open_x11_sockets: Vec::new(),
             debug_notes: Vec::new(),
             trace_summary: None,
+            gpu_metrics: None,
         }
     }
 

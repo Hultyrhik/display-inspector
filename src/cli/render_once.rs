@@ -276,6 +276,56 @@ pub fn write_app_detail_once(
         }
     }
 
+    if let Some(gpu) = &detail.gpu_metrics {
+        if gpu.has_any_data() || summary.protocol == display_inspector_core::ClientProtocol::Wayland
+        {
+            if !writeln_pipe_safe(writer, "--- GPU / DRM / DMA-BUF ---")? {
+                return Ok(false);
+            }
+            if summary.protocol == display_inspector_core::ClientProtocol::Wayland
+                && !writeln_pipe_safe(
+                    writer,
+                    "  Protocol: Native Wayland (no X11 XIDs; monitoring Wayland sockets, DRM/DMA-BUF, and VmRSS)",
+                )?
+            {
+                return Ok(false);
+            }
+            let driver = gpu.drm_driver.as_deref().unwrap_or("-");
+            let cid = gpu
+                .drm_client_id
+                .map_or_else(|| "-".to_owned(), |v| v.to_string());
+            let drm_line = if gpu.has_drm_memory_stats {
+                format!(
+                    "  DRM: driver={driver} client_id={cid} fds={} | VRAM={} GTT={} System={}",
+                    gpu.drm_fd_count,
+                    format_bytes_compact(gpu.drm_vram_bytes),
+                    format_bytes_compact(gpu.drm_gtt_bytes),
+                    format_bytes_compact(gpu.drm_system_bytes),
+                )
+            } else {
+                format!(
+                    "  DRM: driver={driver} client_id={cid} fds={} | memory stats: N/A (access={})",
+                    gpu.drm_fd_count,
+                    gpu.access_status.as_str(),
+                )
+            };
+            if !writeln_pipe_safe(writer, &drm_line)? {
+                return Ok(false);
+            }
+            let dmabuf_line = format!(
+                "  DMA-BUF: fds={} unique={} ({}) shared_with_compositor={} | Wayland sockets={}",
+                gpu.dmabuf_fd_count,
+                gpu.unique_dmabuf_count,
+                format_bytes_compact(gpu.unique_dmabuf_bytes),
+                gpu.shared_with_compositor_count,
+                gpu.wayland_socket_count,
+            );
+            if !writeln_pipe_safe(writer, &dmabuf_line)? {
+                return Ok(false);
+            }
+        }
+    }
+
     if opts.debug {
         let meta_line = format!(
             "--- Debug Details ---\n  PID source: {} | Mask: 0x{:08x} | Open X11 sockets: {}",
@@ -544,6 +594,7 @@ mod tests {
                 app_name: "display-inspector".to_owned(),
                 is_self: true,
                 container: ContainerKind::Native,
+                protocol: display_inspector_core::ClientProtocol::X11,
                 client_id: 0x0100_0000,
                 client_mask: 0x001f_ffff,
                 pid: Some(10),
@@ -560,6 +611,7 @@ mod tests {
                 app_name: "leaky".to_owned(),
                 is_self: false,
                 container: ContainerKind::Snap,
+                protocol: display_inspector_core::ClientProtocol::X11,
                 client_id: 0x0200_0000,
                 client_mask: 0x001f_ffff,
                 pid: Some(20),
@@ -650,6 +702,7 @@ mod tests {
             open_x11_sockets: Vec::new(),
             debug_notes: Vec::new(),
             trace_summary: None,
+            gpu_metrics: None,
         };
         let ts = TimestampInfo {
             unix_secs: 0,
