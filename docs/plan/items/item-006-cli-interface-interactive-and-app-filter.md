@@ -1,7 +1,7 @@
 # Задача 006: [CLI / UX] Интерактивный TUI и CLI: таблица, поиск `-a` с разрешением конфликтов, защита терминала, completions и man-страница
 
 - **Приоритет:** Критический
-- **Статус:** Not finished
+- **Статус:** Finished
 - **Зависимости:** `004`, `005`
 
 ## Цель
@@ -55,8 +55,22 @@
 - Адаптивная вёрстка для стандартных `80x24` и компактная деградация без паник на экстремально узких терминалах (`40x12`).
 
 ## Тестирование и критерии приёмки
-- [ ] Юнит-тесты всех CLI-флагов, генерации shell completions и man-страницы.
-- [ ] Юнит-тесты алгоритма `-a`: 0 совпадений (с подсказкой похожих имён и Wayland-процессов), 1 точное, 1 подстроковое, конфликты, исключение `[self]` из ложных конфликтов.
-- [ ] Snapshot-тесты рендера TUI (`ratatui::backend::TestBackend`) для `80x24`, `120x40` и узкого `40x12` экрана (включая `--ascii` и `NO_COLOR`), подтверждающие порядок истории «новейшая сверху» и формат таймстампов до секунды.
-- [ ] Тест корректной обработки `BrokenPipe` при записи неинтерактивного вывода.
-- [ ] Все проверки `./scripts/check.sh` проходят без ошибок.
+- [x] Юнит-тесты всех CLI-флагов, генерации shell completions и man-страницы.
+- [x] Юнит-тесты алгоритма `-a`: 0 совпадений (с подсказкой похожих имён и Wayland-процессов), 1 точное, 1 подстроковое, конфликты, исключение `[self]` из ложных конфликтов.
+- [x] Snapshot-тесты рендера TUI (`ratatui::backend::TestBackend`) для `80x24`, `120x40` и узкого `40x12` экрана (включая `--ascii` и `NO_COLOR`), подтверждающие порядок истории «новейшая сверху» и формат таймстампов до секунды.
+- [x] Тест корректной обработки `BrokenPipe` при записи неинтерактивного вывода.
+- [x] Все проверки `./scripts/check.sh` проходят без ошибок.
+
+## Итоги реализации и проверки
+- **Модули CLI/TUI (`src/cli/`):**
+  - `src/cli/args.rs` — парсер `clap` derive (`-a/--app`, `-p/--pid`, `-i/--id`/`--client-id`, `--once`, `-o/--output`, `-d/--debug`, `--leaks-only`/`--only-leaking`, `--color`, `--ascii`, `--log-file`, `-g/--gui`, `-D/--display`, `--system-info`, `--probe-display`, `--inspect-visual`, `--dump-visual`, `--generate-manpage`), подкоманды `completions <bash|zsh|fish>` и `test-app`.
+  - `src/cli/match_app.rs` — регистронезависимый Unicode-поиск `-a` (точные совпадения по `app_name`/`WM_CLASS`/exe basename приоритетнее подстроковых и заголовков окон), исключение `[self]` из ложных конфликтов, fuzzy-подсказки (Levenshtein) и поиск возможных нативных Wayland-процессов в `/proc`.
+  - `src/cli/terminal.rs` — `TerminalGuard` (RAII), обработка `SIGINT`/`SIGTERM`/`SIGHUP` через safe `signal-hook` (без `unsafe`), `panic::set_hook`, `BrokenPipe`-безопасная запись в `stdout`/`stderr`, автоопределение `NO_COLOR`/`TERM=dumb` и ASCII-режима.
+  - `src/cli/render_once.rs` — неинтерактивный вывод списка, карточки приложения, таблицы конфликтов (exit `2`) и 3-блочного `ErrorReport` при 0 совпадений (exit `2`).
+  - `src/cli/tui.rs` — интерактивный `ratatui` TUI поверх `SessionController`: экран `AppList` (строго ручное обновление), экран `AppWatch` (1 с монотонный тикер, виртуализированная история до 10 000 записей с новейшей на 1-й строке, экспорт `.txt`, пауза/продолжение, баннер `OrphanedLeak`), диалог выбора конфликтов `1..9`, панели `Debug Info` и помощи, адаптивная вёрстка `120x40` / `80x24` / `40x12` и чистый `--ascii` вывод.
+  - `src/cli/mod.rs` — маршрутизация всех CLI/TUI/сервисных режимов с сохранением совместимости со всеми существующими флагами и smoke-тестами.
+- **Изоляция ядра:** `crates/core/Cargo.toml` не изменён (ADR-001 соблюдён).
+- **Проверки:**
+  - `./scripts/check.sh` — PASS (все 8 шагов: `fmt`, `clippy --all-features`, `clippy --no-default-features`, 22 unit-теста бинарника + 68 core + 4 integration/E2E, hygiene/links, `shellcheck`, `build-latest.sh`, `smoke-run.sh` + `local-matrix.sh`).
+  - `pre-commit run --all-files` — PASS (все 3 стадии).
+  - `bash -o pipefail -c './bin/display-inspector completions bash | head -n 5'` — `pipe-rc=0`.

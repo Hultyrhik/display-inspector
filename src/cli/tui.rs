@@ -1,0 +1,1627 @@
+//! Interactive `ratatui` TUI driven by the shared [`SessionController`].
+//!
+//! Screens:
+//! - [`SessionMode::AppList`]: manual-refresh-only client table (no auto-refresh timer).
+//! - [`SessionMode::AppWatch`]: 1-second monotonic auto-refresh, resource breakdown with
+//!   `Δ Tick` / `Δ Session`, virtualized 10,000-record history (**newest row always first**),
+//!   and `.txt` export prompt.
+//! - Optional conflict picker dialog when `-a <NAME>` matches multiple clients.
+
+use std::io;
+use std::path::PathBuf;
+use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::Arc;
+use std::time::{Duration, Instant};
+
+use crossterm::event::{self, Event, KeyCode, KeyEvent, KeyEventKind, KeyModifiers};
+use display_inspector_core::{
+    format_bytes_compact, format_client_id, sanitize_display_text, t, AppListSortKey,
+    DebugLogBuffer, DisplayBackend, Language, LeakStatus, ResourceHistoryStats, SessionController,
+    SessionMode, TextKey, WatchState,
+};
+use ratatui::layout::{Constraint, Direction, Layout, Rect};
+use ratatui::style::{Color, Modifier, Style};
+use ratatui::text::{Line, Span};
+use ratatui::widgets::{Block, Borders, Cell, Clear, Paragraph, Row, Table, TableState, Wrap};
+use ratatui::Frame;
+
+use super::match_app::{format_client_badge_name, primary_window_title};
+use super::render_once::{format_signed, truncate_chars};
+use super::terminal::GlyphSet;
+
+/// TUI color palette that degrades cleanly to uncolored output when `NO_COLOR` or `--color never`.
+#[derive(Debug, Clone, Copy)]
+pub struct TuiPalette {
+    pub use_color: bool,
+    pub border: Color,
+    pub accent: Color,
+    pub selected_bg: Color,
+    pub selected_fg: Color,
+    pub ok: Color,
+    pub warn: Color,
+    pub danger: Color,
+    pub muted: Color,
+}
+
+impl TuiPalette {
+    #[must_use]
+    pub const fn new(use_color: bool) -> Self {
+        if use_color {
+            Self {
+                use_color: true,
+                border: Color::DarkGray,
+                accent: Color::Cyan,
+                selected_bg: Color::DarkGray,
+                selected_fg: Color::White,
+                ok: Color::Green,
+                warn: Color::Yellow,
+                danger: Color::Red,
+                muted: Color::Gray,
+            }
+        } else {
+            Self {
+                use_color: false,
+                border: Color::Reset,
+                accent: Color::Reset,
+                selected_bg: Color::Reset,
+                selected_fg: Color::Reset,
+                ok: Color::Reset,
+                warn: Color::Reset,
+                danger: Color::Reset,
+                muted: Color::Reset,
+            }
+        }
+    }
+
+    #[must_use]
+    pub fn leak_style(self, status: LeakStatus) -> Style {
+        match status {
+            LeakStatus::Ok => Style::default().fg(self.ok),
+            LeakStatus::Growing => Style::default().fg(self.warn).add_modifier(Modifier::BOLD),
+            LeakStatus::SuspectedLeak => Style::default()
+                .fg(self.danger)
+                .add_modifier(Modifier::BOLD),
+            LeakStatus::OrphanedLeak => {
+                if self.use_color {
+                    Style::default()
+                        .fg(Color::White)
+                        .bg(Color::Red)
+                        .add_modifier(Modifier::BOLD)
+                } else {
+                    Style::default().add_modifier(Modifier::REVERSED | Modifier::BOLD)
+                }
+            }
+        }
+    }
+
+    #[must_use]
+    pub fn selected_row_style(self) -> Style {
+        if self.use_color {
+            Style::default()
+                .bg(self.selected_bg)
+                .fg(self.selected_fg)
+                .add_modifier(Modifier::BOLD)
+        } else {
+            Style::default().add_modifier(Modifier::REVERSED | Modifier::BOLD)
+        }
+    }
+}
+
+/// Active modal/overlay in the TUI.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum TuiOverlay {
+    None,
+    Help,
+    SearchInput,
+    ExportPrompt { path: String },
+    ConflictPicker { query: String, client_ids: Vec<u32> },
+}
+
+/// Runtime options passed when starting the TUI loop.
+#[derive(Debug, Clone)]
+pub struct TuiOptions {
+    pub use_color: bool,
+    pub ascii: bool,
+    pub show_debug: bool,
+    pub default_output_path: Option<PathBuf>,
+    pub initial_conflict: Option<(String, Vec<u32>)>,
+}
+
+/// Pure UI view state separate from [`SessionController`].
+#[derive(Debug)]
+pub struct TuiState {
+    pub palette: TuiPalette,
+    pub glyphs: GlyphSet,
+    pub show_debug: bool,
+    pub list_table: TableState,
+    pub history_table: TableState,
+    pub conflict_table: TableState,
+    pub overlay: TuiOverlay,
+    pub search_draft: String,
+    pub status_message: Option<String>,
+    pub default_output_path: Option<PathBuf>,
+    pub should_quit: bool,
+    pub follow_latest: bool,
+}
+
+impl TuiState {
+    #[must_use]
+    pub fn new(opts: &TuiOptions) -> Self {
+        let mut list_table = TableState::default();
+        list_table.select(Some(0));
+        let mut history_table = TableState::default();
+        history_table.select(Some(0));
+        let mut conflict_table = TableState::default();
+        conflict_table.select(Some(0));
+
+        let overlay = match &opts.initial_conflict {
+            Some((query, ids)) if !ids.is_empty() => TuiOverlay::ConflictPicker {
+                query: query.clone(),
+                client_ids: ids.clone(),
+            },
+            _ => TuiOverlay::None,
+        };
+
+        Self {
+            palette: TuiPalette::new(opts.use_color),
+            glyphs: GlyphSet::new(opts.ascii),
+            show_debug: opts.show_debug,
+            list_table,
+            history_table,
+            conflict_table,
+            overlay,
+            search_draft: String::new(),
+            status_message: None,
+            default_output_path: opts.default_output_path.clone(),
+            should_quit: false,
+            follow_latest: true,
+        }
+    }
+}
+
+/// Runs the interactive TUI event loop on an already-entered `ratatui` terminal.
+pub fn run_tui_loop<B: DisplayBackend>(
+    terminal: &mut ratatui::Terminal<ratatui::backend::CrosstermBackend<io::Stdout>>,
+    controller: &mut SessionController<B>,
+    log_buffer: &DebugLogBuffer,
+    opts: TuiOptions,
+    shutdown: Arc<AtomicBool>,
+) -> io::Result<()> {
+    let mut state = TuiState::new(&opts);
+
+    loop {
+        if shutdown.load(Ordering::SeqCst) || state.should_quit {
+            break;
+        }
+
+        // Poll watch target only when SessionController says its monotonic deadline is due.
+        let now = Instant::now();
+        if let Some(result) = controller.poll_watch_if_due(now) {
+            match result {
+                Ok(outcome) => {
+                    if state.follow_latest {
+                        state.history_table.select(Some(0));
+                    }
+                    if outcome.process_exited {
+                        state.status_message = Some(
+                            "Process exited — auto-refresh paused; history preserved for export."
+                                .to_owned(),
+                        );
+                    }
+                }
+                Err(err) => {
+                    state.status_message = Some(format!("Disconnected: {err} (history preserved)"));
+                }
+            }
+        }
+
+        terminal.draw(|frame| draw(frame, &mut state, controller, log_buffer))?;
+
+        let timeout = controller
+            .next_poll_deadline()
+            .map(|d| d.saturating_duration_since(Instant::now()))
+            .unwrap_or_else(|| Duration::from_millis(200))
+            .min(Duration::from_millis(200));
+
+        if event::poll(timeout)? {
+            match event::read()? {
+                Event::Key(key) if key.kind == KeyEventKind::Press => {
+                    handle_key_event(&mut state, controller, key, Instant::now());
+                }
+                Event::Resize(_, _) => {}
+                _ => {}
+            }
+        }
+    }
+
+    Ok(())
+}
+
+/// Processes a single key press event against `state` and `controller`.
+pub fn handle_key_event<B: DisplayBackend>(
+    state: &mut TuiState,
+    controller: &mut SessionController<B>,
+    key: KeyEvent,
+    now: Instant,
+) {
+    // Ctrl+C always exits cleanly.
+    if key.modifiers.contains(KeyModifiers::CONTROL) && key.code == KeyCode::Char('c') {
+        state.should_quit = true;
+        return;
+    }
+
+    match state.overlay.clone() {
+        TuiOverlay::Help => {
+            if matches!(key.code, KeyCode::Esc | KeyCode::Char('?' | 'q')) {
+                state.overlay = TuiOverlay::None;
+            }
+            return;
+        }
+        TuiOverlay::SearchInput => {
+            handle_search_input(state, controller, key);
+            return;
+        }
+        TuiOverlay::ExportPrompt { path } => {
+            handle_export_input(state, controller, key, path);
+            return;
+        }
+        TuiOverlay::ConflictPicker { client_ids, .. } => {
+            handle_conflict_picker(state, controller, key, &client_ids, now);
+            return;
+        }
+        TuiOverlay::None => {}
+    }
+
+    // Global shortcuts
+    match key.code {
+        KeyCode::Char('q') => {
+            state.should_quit = true;
+            return;
+        }
+        KeyCode::Char('d') => {
+            state.show_debug = !state.show_debug;
+            return;
+        }
+        KeyCode::Char('?') => {
+            state.overlay = TuiOverlay::Help;
+            return;
+        }
+        _ => {}
+    }
+
+    match controller.mode() {
+        SessionMode::AppList => handle_app_list_key(state, controller, key, now),
+        SessionMode::AppWatch { .. } => handle_app_watch_key(state, controller, key, now),
+    }
+}
+
+fn handle_search_input<B: DisplayBackend>(
+    state: &mut TuiState,
+    controller: &mut SessionController<B>,
+    key: KeyEvent,
+) {
+    match key.code {
+        KeyCode::Esc => {
+            state.overlay = TuiOverlay::None;
+        }
+        KeyCode::Enter => {
+            controller.list_state_mut().search_query = state.search_draft.clone();
+            state.list_table.select(Some(0));
+            state.overlay = TuiOverlay::None;
+        }
+        KeyCode::Backspace => {
+            state.search_draft.pop();
+            controller.list_state_mut().search_query = state.search_draft.clone();
+            state.list_table.select(Some(0));
+        }
+        KeyCode::Char(ch) => {
+            state.search_draft.push(ch);
+            controller.list_state_mut().search_query = state.search_draft.clone();
+            state.list_table.select(Some(0));
+        }
+        _ => {}
+    }
+}
+
+fn handle_export_input<B: DisplayBackend>(
+    state: &mut TuiState,
+    controller: &mut SessionController<B>,
+    key: KeyEvent,
+    mut path: String,
+) {
+    match key.code {
+        KeyCode::Esc => {
+            state.overlay = TuiOverlay::None;
+            state.status_message = Some("Export cancelled.".to_owned());
+        }
+        KeyCode::Enter => {
+            let trimmed = path.trim();
+            if trimmed.is_empty() {
+                state.status_message = Some("Export path cannot be empty.".to_owned());
+                state.overlay = TuiOverlay::None;
+                return;
+            }
+            let target = PathBuf::from(trimmed);
+            match controller.export_history_txt(&target) {
+                Ok(report) => {
+                    state.status_message = Some(format!(
+                        "Saved {} record(s) to {}",
+                        report.records_written,
+                        report.path.display()
+                    ));
+                }
+                Err(err) => {
+                    state.status_message = Some(format!("Export failed: {err}"));
+                }
+            }
+            state.overlay = TuiOverlay::None;
+        }
+        KeyCode::Backspace => {
+            path.pop();
+            state.overlay = TuiOverlay::ExportPrompt { path };
+        }
+        KeyCode::Char(ch) => {
+            path.push(ch);
+            state.overlay = TuiOverlay::ExportPrompt { path };
+        }
+        _ => {}
+    }
+}
+
+fn handle_conflict_picker<B: DisplayBackend>(
+    state: &mut TuiState,
+    controller: &mut SessionController<B>,
+    key: KeyEvent,
+    client_ids: &[u32],
+    now: Instant,
+) {
+    match key.code {
+        KeyCode::Esc | KeyCode::Char('q') => {
+            state.overlay = TuiOverlay::None;
+            state.status_message = Some("Selection cancelled.".to_owned());
+        }
+        KeyCode::Up | KeyCode::Char('k') => {
+            move_table_selection(&mut state.conflict_table, client_ids.len(), -1);
+        }
+        KeyCode::Down | KeyCode::Char('j') => {
+            move_table_selection(&mut state.conflict_table, client_ids.len(), 1);
+        }
+        KeyCode::Char(d @ '1'..='9') => {
+            let idx = (d as u8 - b'1') as usize;
+            if let Some(&cid) = client_ids.get(idx) {
+                state.overlay = TuiOverlay::None;
+                enter_watch_and_notify(state, controller, cid, now);
+            }
+        }
+        KeyCode::Enter => {
+            let idx = state.conflict_table.selected().unwrap_or(0);
+            if let Some(&cid) = client_ids.get(idx) {
+                state.overlay = TuiOverlay::None;
+                enter_watch_and_notify(state, controller, cid, now);
+            }
+        }
+        _ => {}
+    }
+}
+
+fn handle_app_list_key<B: DisplayBackend>(
+    state: &mut TuiState,
+    controller: &mut SessionController<B>,
+    key: KeyEvent,
+    now: Instant,
+) {
+    let row_count = controller.list_state().filtered_clients().len();
+    match key.code {
+        KeyCode::Char('r') | KeyCode::F(5) => match controller.refresh_list_manual() {
+            Ok(snap) => {
+                state.status_message = Some(format!(
+                    "Refreshed {} client(s) in {} ms.",
+                    snap.clients.len(),
+                    snap.server.poll_duration_ms
+                ));
+                clamp_table_selection(
+                    &mut state.list_table,
+                    controller.list_state().filtered_clients().len(),
+                );
+            }
+            Err(err) => {
+                state.status_message = Some(format!("Refresh failed: {err}"));
+            }
+        },
+        KeyCode::Up | KeyCode::Char('k') => {
+            move_table_selection(&mut state.list_table, row_count, -1)
+        }
+        KeyCode::Down | KeyCode::Char('j') => {
+            move_table_selection(&mut state.list_table, row_count, 1)
+        }
+        KeyCode::PageUp => move_table_selection(&mut state.list_table, row_count, -10),
+        KeyCode::PageDown => move_table_selection(&mut state.list_table, row_count, 10),
+        KeyCode::Home => {
+            if row_count > 0 {
+                state.list_table.select(Some(0));
+            }
+        }
+        KeyCode::End => {
+            if row_count > 0 {
+                state.list_table.select(Some(row_count - 1));
+            }
+        }
+        KeyCode::Char('/') => {
+            state.search_draft = controller.list_state().search_query.clone();
+            state.overlay = TuiOverlay::SearchInput;
+        }
+        KeyCode::Char('l') => {
+            let ls = controller.list_state_mut();
+            ls.leaks_only = !ls.leaks_only;
+            ls.hide_self = ls.leaks_only;
+            let on = ls.leaks_only;
+            state.list_table.select(Some(0));
+            state.status_message = Some(if on {
+                "Filter: leaks/orphans only ([self] excluded).".to_owned()
+            } else {
+                "Filter: showing all clients.".to_owned()
+            });
+        }
+        KeyCode::Char('s') => {
+            let ls = controller.list_state_mut();
+            ls.sort_key = next_sort_key(ls.sort_key);
+            state.status_message = Some(format!("Sort column: {}", sort_key_label(ls.sort_key)));
+        }
+        KeyCode::Char('S') => {
+            let ls = controller.list_state_mut();
+            ls.sort_descending = !ls.sort_descending;
+            let order = if ls.sort_descending { "desc" } else { "asc" };
+            state.status_message = Some(format!("Sort order: {order}"));
+        }
+        KeyCode::Enter => {
+            let cid = {
+                let rows = controller.list_state().filtered_clients();
+                state
+                    .list_table
+                    .selected()
+                    .and_then(|i| rows.get(i))
+                    .map(|c| c.client_id)
+            };
+            if let Some(client_id) = cid {
+                enter_watch_and_notify(state, controller, client_id, now);
+            }
+        }
+        _ => {}
+    }
+}
+
+fn handle_app_watch_key<B: DisplayBackend>(
+    state: &mut TuiState,
+    controller: &mut SessionController<B>,
+    key: KeyEvent,
+    now: Instant,
+) {
+    let hist_len = controller.history().len();
+    match key.code {
+        KeyCode::Esc | KeyCode::Backspace => {
+            controller.exit_watch();
+            state.status_message =
+                Some("Returned to application list (manual refresh).".to_owned());
+        }
+        KeyCode::Char('p') | KeyCode::Char(' ') => {
+            let is_active = matches!(
+                controller.mode(),
+                SessionMode::AppWatch {
+                    watch_state: WatchState::Active,
+                    ..
+                }
+            );
+            if is_active {
+                controller.pause_watch();
+                state.status_message = Some("Auto-refresh paused.".to_owned());
+            } else {
+                controller.resume_watch(now);
+                state.status_message = Some("Auto-refresh resumed (1s monotonic).".to_owned());
+            }
+        }
+        KeyCode::Char('r') | KeyCode::F(5) => {
+            if let Err(err) = controller.poll_watch_now(now) {
+                state.status_message = Some(format!("Poll failed: {err}"));
+            } else if state.follow_latest {
+                state.history_table.select(Some(0));
+            }
+        }
+        KeyCode::Char('w') | KeyCode::Char('e') => {
+            let default_path = state
+                .default_output_path
+                .as_ref()
+                .map(|p| p.display().to_string())
+                .unwrap_or_else(|| controller.default_export_filename());
+            state.overlay = TuiOverlay::ExportPrompt { path: default_path };
+        }
+        KeyCode::Up | KeyCode::Char('k') => {
+            move_table_selection(&mut state.history_table, hist_len, -1);
+            state.follow_latest = state.history_table.selected() == Some(0);
+        }
+        KeyCode::Down | KeyCode::Char('j') => {
+            move_table_selection(&mut state.history_table, hist_len, 1);
+            state.follow_latest = state.history_table.selected() == Some(0);
+        }
+        KeyCode::PageUp => {
+            move_table_selection(&mut state.history_table, hist_len, -10);
+            state.follow_latest = state.history_table.selected() == Some(0);
+        }
+        KeyCode::PageDown => {
+            move_table_selection(&mut state.history_table, hist_len, 10);
+            state.follow_latest = state.history_table.selected() == Some(0);
+        }
+        KeyCode::Home => {
+            if hist_len > 0 {
+                state.history_table.select(Some(0));
+                state.follow_latest = true;
+            }
+        }
+        KeyCode::End if hist_len > 0 => {
+            state.history_table.select(Some(hist_len - 1));
+            state.follow_latest = false;
+        }
+        _ => {}
+    }
+}
+
+fn enter_watch_and_notify<B: DisplayBackend>(
+    state: &mut TuiState,
+    controller: &mut SessionController<B>,
+    client_id: u32,
+    now: Instant,
+) {
+    state.history_table.select(Some(0));
+    state.follow_latest = true;
+    match controller.enter_watch(client_id, now) {
+        Ok(outcome) => {
+            if outcome.process_exited {
+                state.status_message = Some(format!(
+                    "Client {} already exited.",
+                    format_client_id(client_id)
+                ));
+            } else {
+                state.status_message = Some(format!(
+                    "Watching {} (1s auto-refresh).",
+                    format_client_id(client_id)
+                ));
+            }
+        }
+        Err(err) => {
+            state.status_message = Some(format!("Failed to inspect client: {err}"));
+        }
+    }
+}
+
+fn move_table_selection(table: &mut TableState, len: usize, delta: isize) {
+    if len == 0 {
+        table.select(None);
+        return;
+    }
+    let current = table.selected().unwrap_or(0).min(len - 1) as isize;
+    let next = (current + delta).clamp(0, len as isize - 1) as usize;
+    table.select(Some(next));
+}
+
+fn clamp_table_selection(table: &mut TableState, len: usize) {
+    if len == 0 {
+        table.select(None);
+    } else {
+        let idx = table.selected().unwrap_or(0).min(len - 1);
+        table.select(Some(idx));
+    }
+}
+
+const fn next_sort_key(current: AppListSortKey) -> AppListSortKey {
+    match current {
+        AppListSortKey::LeakStatus => AppListSortKey::TotalObjects,
+        AppListSortKey::TotalObjects => AppListSortKey::MemoryBytes,
+        AppListSortKey::MemoryBytes => AppListSortKey::AppName,
+        AppListSortKey::AppName => AppListSortKey::Pid,
+        AppListSortKey::Pid => AppListSortKey::ClientId,
+        AppListSortKey::ClientId => AppListSortKey::LeakStatus,
+    }
+}
+
+const fn sort_key_label(key: AppListSortKey) -> &'static str {
+    match key {
+        AppListSortKey::AppName => "App",
+        AppListSortKey::Pid => "PID",
+        AppListSortKey::ClientId => "Client ID",
+        AppListSortKey::TotalObjects => "Objects",
+        AppListSortKey::MemoryBytes => "Memory",
+        AppListSortKey::LeakStatus => "Leak",
+    }
+}
+
+/// Renders one complete frame of the TUI (pure & testable with `ratatui::backend::TestBackend`).
+pub fn draw<B: DisplayBackend>(
+    frame: &mut Frame<'_>,
+    state: &mut TuiState,
+    controller: &SessionController<B>,
+    log_buffer: &DebugLogBuffer,
+) {
+    let area = frame.area();
+    if area.width == 0 || area.height == 0 {
+        return;
+    }
+
+    match controller.mode() {
+        SessionMode::AppList => draw_app_list(frame, area, state, controller, log_buffer),
+        SessionMode::AppWatch { watch_state, .. } => {
+            draw_app_watch(frame, area, state, controller, log_buffer, watch_state)
+        }
+    }
+
+    // Overlays
+    match &state.overlay {
+        TuiOverlay::None => {}
+        TuiOverlay::Help => draw_help_overlay(frame, area, state),
+        TuiOverlay::SearchInput => draw_prompt_overlay(
+            frame,
+            area,
+            state,
+            "Filter Applications (Enter apply, Esc close)",
+            &state.search_draft,
+        ),
+        TuiOverlay::ExportPrompt { path } => draw_prompt_overlay(
+            frame,
+            area,
+            state,
+            "Export All History (.txt) — Enter save, Esc cancel",
+            path,
+        ),
+        TuiOverlay::ConflictPicker { query, client_ids } => {
+            let query = query.clone();
+            let client_ids = client_ids.clone();
+            draw_conflict_overlay(frame, area, state, controller, &query, &client_ids);
+        }
+    }
+}
+
+fn draw_app_list<B: DisplayBackend>(
+    frame: &mut Frame<'_>,
+    area: Rect,
+    state: &mut TuiState,
+    controller: &SessionController<B>,
+    log_buffer: &DebugLogBuffer,
+) {
+    let compact = area.width < 60 || area.height < 18;
+    let debug_height = if state.show_debug && area.height >= 16 {
+        5
+    } else {
+        0
+    };
+    let header_height = if compact { 2 } else { 4 };
+    let status_height = 2;
+
+    let chunks = Layout::default()
+        .direction(Direction::Vertical)
+        .constraints([
+            Constraint::Length(header_height),
+            Constraint::Min(3),
+            Constraint::Length(debug_height),
+            Constraint::Length(status_height),
+        ])
+        .split(area);
+
+    // Header
+    let ls = controller.list_state();
+    let server_kind = controller
+        .last_server_info()
+        .map_or("Disconnected", |s| s.kind.as_str());
+    let display = controller
+        .last_server_info()
+        .and_then(|s| s.display.as_deref())
+        .unwrap_or("<none>");
+    let ts_text = ls
+        .timestamp
+        .as_ref()
+        .map_or("----/--/-- --:--:--", |t| t.local_formatted.as_str());
+    let all_clients = ls.snapshot.as_ref().map_or(0, |s| s.clients.len());
+    let total_objects: u64 = ls
+        .snapshot
+        .as_ref()
+        .map_or(0, |s| s.clients.iter().map(|c| c.total_objects).sum());
+    let total_mem: u64 = ls.snapshot.as_ref().map_or(0, |s| {
+        s.clients.iter().map(|c| c.total_estimated_bytes).sum()
+    });
+    let leak_count = ls.snapshot.as_ref().map_or(0, |s| {
+        s.clients
+            .iter()
+            .filter(|c| !c.is_self && c.leak_status != LeakStatus::Ok)
+            .count()
+    });
+
+    let header_line1 = if compact {
+        format!("{server_kind} {display} | {ts_text}")
+    } else if area.width < 100 {
+        format!("{server_kind} ({display}) | {ts_text} | C:{all_clients} O:{total_objects} M:{} L:{leak_count}", format_bytes_compact(total_mem))
+    } else {
+        format!(
+            "display-inspector | {server_kind} ({display}) | Snapshot: {ts_text} | Clients: {all_clients} | Obj: {total_objects} | Mem: {} | Leaks: {leak_count}",
+            format_bytes_compact(total_mem)
+        )
+    };
+    let sort_arrow = if ls.sort_descending {
+        state.glyphs.arrow_down
+    } else {
+        state.glyphs.arrow_up
+    };
+    let filter_tag = if ls.search_query.is_empty() {
+        String::new()
+    } else {
+        format!(" | Filter: '{}'", ls.search_query)
+    };
+    let leaks_tag = if ls.leaks_only { " | LEAKS-ONLY" } else { "" };
+    let header_line2 = format!(
+        "Sort: {} {sort_arrow}{filter_tag}{leaks_tag}",
+        sort_key_label(ls.sort_key)
+    );
+
+    let header_block = bordered_block("Clients", state);
+    let header_text = if compact {
+        vec![Line::from(header_line1)]
+    } else {
+        vec![
+            Line::from(Span::styled(
+                header_line1,
+                Style::default()
+                    .fg(state.palette.accent)
+                    .add_modifier(Modifier::BOLD),
+            )),
+            Line::from(header_line2),
+        ]
+    };
+    frame.render_widget(
+        Paragraph::new(header_text)
+            .block(header_block)
+            .wrap(Wrap { trim: true }),
+        chunks[0],
+    );
+
+    // Table
+    let filtered = ls.filtered_clients();
+    clamp_table_selection(&mut state.list_table, filtered.len());
+
+    let table_block = bordered_block("Applications", state);
+    if compact {
+        let header = Row::new(vec!["App", "Obj", "Leak"])
+            .style(Style::default().add_modifier(Modifier::BOLD));
+        let rows: Vec<Row<'_>> = filtered
+            .iter()
+            .map(|c| {
+                let name = truncate_chars(&sanitize_display_text(&c.app_name), 16);
+                let leak = Cell::from(truncate_chars(c.leak_status.as_str(), 10))
+                    .style(state.palette.leak_style(c.leak_status));
+                Row::new(vec![
+                    Cell::from(name),
+                    Cell::from(c.total_objects.to_string()),
+                    leak,
+                ])
+            })
+            .collect();
+        let table = Table::new(
+            rows,
+            [
+                Constraint::Min(10),
+                Constraint::Length(7),
+                Constraint::Length(12),
+            ],
+        )
+        .header(header)
+        .block(table_block)
+        .row_highlight_style(state.palette.selected_row_style());
+        frame.render_stateful_widget(table, chunks[1], &mut state.list_table);
+    } else if area.width < 100 {
+        let header = Row::new(vec![
+            "App Name",
+            "PID",
+            "Client ID",
+            "Obj",
+            "Memory",
+            "Leak Status",
+        ])
+        .style(
+            Style::default()
+                .fg(state.palette.accent)
+                .add_modifier(Modifier::BOLD),
+        );
+        let rows: Vec<Row<'_>> = filtered
+            .iter()
+            .map(|c| {
+                let name = sanitize_display_text(&format_client_badge_name(c));
+                let pid = c.pid.map_or_else(|| "-".to_owned(), |p| p.to_string());
+                let leak_text = format_leak_badge(c.leak_status, state.glyphs);
+                Row::new(vec![
+                    Cell::from(name),
+                    Cell::from(pid),
+                    Cell::from(format_client_id(c.client_id)),
+                    Cell::from(c.total_objects.to_string()),
+                    Cell::from(format_bytes_compact(c.total_estimated_bytes)),
+                    Cell::from(leak_text).style(state.palette.leak_style(c.leak_status)),
+                ])
+            })
+            .collect();
+        let table = Table::new(
+            rows,
+            [
+                Constraint::Min(16),
+                Constraint::Length(7),
+                Constraint::Length(10),
+                Constraint::Length(6),
+                Constraint::Length(9),
+                Constraint::Length(14),
+            ],
+        )
+        .header(header)
+        .block(table_block)
+        .row_highlight_style(state.palette.selected_row_style())
+        .highlight_symbol(state.glyphs.marker_selected);
+        frame.render_stateful_widget(table, chunks[1], &mut state.list_table);
+    } else {
+        let header = Row::new(vec![
+            "App Name",
+            "PID",
+            "Client ID",
+            "Status",
+            "Objects",
+            "Memory",
+            "Leak Status",
+        ])
+        .style(
+            Style::default()
+                .fg(state.palette.accent)
+                .add_modifier(Modifier::BOLD),
+        );
+        let rows: Vec<Row<'_>> = filtered
+            .iter()
+            .map(|c| {
+                let name = sanitize_display_text(&format_client_badge_name(c));
+                let pid = c.pid.map_or_else(|| "-".to_owned(), |p| p.to_string());
+                let leak_text = format_leak_badge(c.leak_status, state.glyphs);
+                Row::new(vec![
+                    Cell::from(name),
+                    Cell::from(pid),
+                    Cell::from(format_client_id(c.client_id)),
+                    Cell::from(c.process_status.as_str()),
+                    Cell::from(c.total_objects.to_string()),
+                    Cell::from(format_bytes_compact(c.total_estimated_bytes)),
+                    Cell::from(leak_text).style(state.palette.leak_style(c.leak_status)),
+                ])
+            })
+            .collect();
+        let table = Table::new(
+            rows,
+            [
+                Constraint::Min(20),
+                Constraint::Length(7),
+                Constraint::Length(11),
+                Constraint::Length(16),
+                Constraint::Length(8),
+                Constraint::Length(10),
+                Constraint::Length(16),
+            ],
+        )
+        .header(header)
+        .block(table_block)
+        .row_highlight_style(state.palette.selected_row_style())
+        .highlight_symbol(state.glyphs.marker_selected);
+        frame.render_stateful_widget(table, chunks[1], &mut state.list_table);
+    }
+
+    if debug_height > 0 {
+        draw_debug_panel(frame, chunks[2], state, controller.language(), log_buffer);
+    }
+
+    // Status bar
+    let default_status = if state.glyphs.ascii {
+        "Manual refresh OFF-timer -- press [r] / [F5] to refresh"
+    } else {
+        "Manual refresh OFF-timer — press [r] / [F5] to refresh"
+    };
+    let status_text = state.status_message.as_deref().unwrap_or(default_status);
+    let keys_hint = if compact {
+        "r:ref Enter:watch q:quit"
+    } else {
+        "r/F5:Refresh  Enter:Watch  /:Filter  l:Leaks  s/S:Sort  d:Debug  ?:Help  q:Quit"
+    };
+    let footer = vec![
+        Line::from(Span::styled(
+            status_text,
+            Style::default().fg(state.palette.warn),
+        )),
+        Line::from(Span::styled(
+            keys_hint,
+            Style::default().fg(state.palette.muted),
+        )),
+    ];
+    frame.render_widget(Paragraph::new(footer), chunks[3]);
+}
+
+fn draw_app_watch<B: DisplayBackend>(
+    frame: &mut Frame<'_>,
+    area: Rect,
+    state: &mut TuiState,
+    controller: &SessionController<B>,
+    log_buffer: &DebugLogBuffer,
+    watch_state: &WatchState,
+) {
+    let compact = area.width < 60 || area.height < 18;
+    let history = controller.history();
+    clamp_table_selection(&mut state.history_table, history.len());
+    let selected_idx = state.history_table.selected().unwrap_or(0);
+    let selected_rec = history.get(selected_idx);
+
+    let is_orphan = selected_rec.is_some_and(|r| r.leak_status == LeakStatus::OrphanedLeak);
+    let banner_height = if is_orphan { 2 } else { 0 };
+    let debug_height = if state.show_debug && area.height >= 20 {
+        4
+    } else {
+        0
+    };
+    let top_bar_height = if compact { 2 } else { 3 };
+    let card_height = if compact { 0 } else { 4 };
+    let status_height = 2;
+
+    let chunks = Layout::default()
+        .direction(Direction::Vertical)
+        .constraints([
+            Constraint::Length(top_bar_height),
+            Constraint::Length(banner_height),
+            Constraint::Length(card_height),
+            Constraint::Min(6),
+            Constraint::Length(debug_height),
+            Constraint::Length(status_height),
+        ])
+        .split(area);
+
+    // Top watch status bar
+    let mode_label = match watch_state {
+        WatchState::Active => "LIVE",
+        WatchState::PausedByUser => "PAUSED",
+        WatchState::PausedDisconnected { .. } => "DISCONNECTED",
+    };
+    let latest_ts = history
+        .latest()
+        .map_or_else(|| "----/--/-- --:--:--".to_owned(), |r| r.local_timestamp());
+    let app_name = history
+        .latest()
+        .map(|r| sanitize_display_text(&r.meta.app_name))
+        .unwrap_or_else(|| "<loading>".to_owned());
+
+    let top_line = format!(
+        "Auto-refresh: 1s ({mode_label}) | Records: {} / {} | Latest: {latest_ts}",
+        history.len(),
+        history.max_records()
+    );
+    let top_title = format!("Watch: {app_name}");
+    let top_block = bordered_block(&top_title, state);
+    frame.render_widget(
+        Paragraph::new(Line::from(Span::styled(
+            top_line,
+            Style::default()
+                .fg(state.palette.accent)
+                .add_modifier(Modifier::BOLD),
+        )))
+        .block(top_block)
+        .wrap(Wrap { trim: true }),
+        chunks[0],
+    );
+
+    // Orphan leak banner
+    if is_orphan {
+        let count = selected_rec.map_or(0, |r| r.total_objects);
+        let banner_text = format!(
+            "{} ORPHANED POST-EXIT LEAK: process exited, {count} object(s) retained by server!",
+            state.glyphs.marker_orphan
+        );
+        frame.render_widget(
+            Paragraph::new(Line::from(Span::styled(
+                banner_text,
+                state.palette.leak_style(LeakStatus::OrphanedLeak),
+            )))
+            .block(bordered_block("ALERT", state))
+            .wrap(Wrap { trim: true }),
+            chunks[1],
+        );
+    }
+
+    // Process & windows card
+    if card_height > 0 {
+        let card_lines = if let Some(rec) = selected_rec {
+            let m = &rec.meta;
+            let pid_str = m.pid.map_or_else(|| "-".to_owned(), |p| p.to_string());
+            let titles = if m.window_titles.is_empty() {
+                "<no titled windows>".to_owned()
+            } else {
+                sanitize_display_text(&m.window_titles.join(" | "))
+            };
+            vec![
+                Line::from(format!(
+                    "Client ID: {} | PID: {pid_str} ({}) | Status: {} | Objects: {} | Mem: {}",
+                    format_client_id(m.client_id),
+                    m.pid_source.as_str(),
+                    rec.process_status.as_str(),
+                    rec.total_objects,
+                    format_bytes_compact(rec.total_estimated_bytes),
+                )),
+                Line::from(format!(
+                    "Windows: {}",
+                    truncate_chars(&titles, area.width.saturating_sub(14) as usize)
+                )),
+            ]
+        } else {
+            vec![Line::from("Waiting for first snapshot...")]
+        };
+        frame.render_widget(
+            Paragraph::new(card_lines).block(bordered_block("Process", state)),
+            chunks[2],
+        );
+    }
+
+    // Middle split: resource breakdown + virtualized newest-first history (10,000 records)
+    let middle_constraints = if compact {
+        [Constraint::Percentage(45), Constraint::Percentage(55)]
+    } else {
+        [Constraint::Percentage(48), Constraint::Percentage(52)]
+    };
+    let mid_dir = if area.width >= 96 {
+        Direction::Horizontal
+    } else {
+        Direction::Vertical
+    };
+    let mid_chunks = Layout::default()
+        .direction(mid_dir)
+        .constraints(middle_constraints)
+        .split(chunks[3]);
+
+    // Resource breakdown table for selected historical row
+    let deltas = history.resource_deltas_at(selected_idx);
+    let summary_stats = history.resource_summary();
+    let res_title = if selected_idx == 0 {
+        "Resources (Latest)".to_owned()
+    } else {
+        let ts = selected_rec
+            .map(|r| r.local_timestamp())
+            .unwrap_or_default();
+        format!("Resources (Row {} @ {ts})", selected_idx + 1)
+    };
+    let d_lbl = state.glyphs.delta_label;
+    let res_header = Row::new(vec![
+        "Type".to_owned(),
+        "Count".to_owned(),
+        "Bytes".to_owned(),
+        format!("{d_lbl} Tick"),
+        format!("{d_lbl} Sess"),
+    ])
+    .style(
+        Style::default()
+            .fg(state.palette.accent)
+            .add_modifier(Modifier::BOLD),
+    );
+    let res_rows: Vec<Row<'_>> = deltas
+        .iter()
+        .map(|d| {
+            let label = history.registry().label(d.type_id);
+            let sess_delta = summary_stats
+                .iter()
+                .find(|s| s.type_id == d.type_id)
+                .map_or(0, |s| ResourceHistoryStats::net_delta(*s));
+            let row_style = if d.delta_count > 0 || sess_delta > 0 {
+                Style::default().fg(state.palette.warn)
+            } else {
+                Style::default()
+            };
+            Row::new(vec![
+                Cell::from(label.to_owned()),
+                Cell::from(d.count.to_string()),
+                Cell::from(d.bytes.map_or_else(|| "-".to_owned(), format_bytes_compact)),
+                Cell::from(format_signed(d.delta_count)),
+                Cell::from(format_signed(sess_delta)),
+            ])
+            .style(row_style)
+        })
+        .collect();
+    let res_table = Table::new(
+        res_rows,
+        [
+            Constraint::Min(10),
+            Constraint::Length(7),
+            Constraint::Length(9),
+            Constraint::Length(8),
+            Constraint::Length(8),
+        ],
+    )
+    .header(res_header)
+    .block(bordered_block(&res_title, state));
+    frame.render_widget(res_table, mid_chunks[0]);
+
+    // Virtualized history table (newest always row 1 = index 0)
+    let hist_header = if compact {
+        Row::new(vec!["Timestamp", "Obj", "Leak"])
+    } else {
+        Row::new(vec!["Timestamp", "Objects", "dObj", "Memory", "Leak"])
+    }
+    .style(
+        Style::default()
+            .fg(state.palette.accent)
+            .add_modifier(Modifier::BOLD),
+    );
+
+    // Only build rows for the visible viewport so 10,000 records render in O(height).
+    let visible_height = mid_chunks[1].height.saturating_sub(3) as usize;
+    let total_len = history.len();
+    let scroll_offset = if total_len == 0 {
+        0
+    } else {
+        let half = visible_height / 2;
+        selected_idx
+            .saturating_sub(half)
+            .min(total_len.saturating_sub(visible_height.max(1)))
+    };
+    let end = (scroll_offset + visible_height.max(1)).min(total_len);
+    let mut hist_rows = Vec::with_capacity(end.saturating_sub(scroll_offset));
+    for idx in scroll_offset..end {
+        if let Some(rec) = history.get(idx) {
+            let ts = rec.local_timestamp();
+            let leak_cell = Cell::from(truncate_chars(rec.leak_status.as_str(), 14))
+                .style(state.palette.leak_style(rec.leak_status));
+            let row = if compact {
+                Row::new(vec![
+                    Cell::from(ts),
+                    Cell::from(rec.total_objects.to_string()),
+                    leak_cell,
+                ])
+            } else {
+                Row::new(vec![
+                    Cell::from(ts),
+                    Cell::from(rec.total_objects.to_string()),
+                    Cell::from(format_signed(rec.delta_total_objects)),
+                    Cell::from(format_bytes_compact(rec.total_estimated_bytes)),
+                    leak_cell,
+                ])
+            };
+            hist_rows.push(row);
+        }
+    }
+    // Use a local TableState relative to our virtualized slice.
+    let mut view_state = TableState::default();
+    if total_len > 0 {
+        view_state.select(Some(selected_idx.saturating_sub(scroll_offset)));
+    }
+    let hist_title = format!(
+        "History (newest first: {total_len}/{})",
+        history.max_records()
+    );
+    let hist_table = Table::new(
+        hist_rows,
+        if compact {
+            vec![
+                Constraint::Min(19),
+                Constraint::Length(6),
+                Constraint::Length(10),
+            ]
+        } else {
+            vec![
+                Constraint::Length(19),
+                Constraint::Length(8),
+                Constraint::Length(7),
+                Constraint::Length(9),
+                Constraint::Min(10),
+            ]
+        },
+    )
+    .header(hist_header)
+    .block(bordered_block(&hist_title, state))
+    .row_highlight_style(state.palette.selected_row_style());
+    frame.render_stateful_widget(hist_table, mid_chunks[1], &mut view_state);
+
+    if debug_height > 0 {
+        draw_debug_panel(frame, chunks[4], state, controller.language(), log_buffer);
+    }
+
+    // Status bar
+    let status_text = state
+        .status_message
+        .as_deref()
+        .unwrap_or("Newest record is always row 1. Press [w] or [e] to export all records to .txt");
+    let keys_hint = if compact {
+        "w:exp p:pause Esc:back q:quit"
+    } else if state.glyphs.ascii {
+        "w/e:Export .txt  p/Space:Pause  r:Poll  ^/v:History  d:Debug  Esc:Back  ?:Help  q:Quit"
+    } else {
+        "w/e:Export .txt  p/Space:Pause  r:Poll  ↑/↓:History  d:Debug  Esc:Back  ?:Help  q:Quit"
+    };
+    let footer = vec![
+        Line::from(Span::styled(
+            status_text,
+            Style::default().fg(state.palette.warn),
+        )),
+        Line::from(Span::styled(
+            keys_hint,
+            Style::default().fg(state.palette.muted),
+        )),
+    ];
+    frame.render_widget(Paragraph::new(footer), chunks[5]);
+}
+
+fn draw_debug_panel(
+    frame: &mut Frame<'_>,
+    area: Rect,
+    state: &TuiState,
+    lang: Language,
+    log_buffer: &DebugLogBuffer,
+) {
+    let entries = log_buffer.snapshot_newest_first();
+    let max_lines = area.height.saturating_sub(2) as usize;
+    let lines: Vec<Line<'_>> = entries
+        .into_iter()
+        .take(max_lines)
+        .map(|e| Line::from(sanitize_display_text(&e.format_line())))
+        .collect();
+    let title = t(lang, TextKey::DebugPanelTitle);
+    frame.render_widget(
+        Paragraph::new(lines)
+            .block(bordered_block(title, state))
+            .wrap(Wrap { trim: true }),
+        area,
+    );
+}
+
+fn draw_help_overlay(frame: &mut Frame<'_>, area: Rect, state: &TuiState) {
+    let popup = centered_rect(area, 72, 65);
+    frame.render_widget(Clear, popup);
+    let lines = vec![
+        Line::from("AppList (manual refresh ONLY — no auto timer):"),
+        Line::from("  r / F5         Refresh client list"),
+        Line::from("  Enter          Inspect selected client (1s watch mode)"),
+        Line::from("  /              Live substring filter"),
+        Line::from("  l              Toggle leaks/orphans only (excludes [self])"),
+        Line::from("  s / S          Cycle sort column / invert direction"),
+        Line::from("AppWatch (1s monotonic refresh, up to 10,000 records):"),
+        Line::from("  p / Space      Pause / resume auto-refresh"),
+        Line::from("  w / e          Export all retained records to .txt"),
+        Line::from("  ↑/↓ PgUp/PgDn  Scroll history (newest always row 1)"),
+        Line::from("  Esc / Back     Return to AppList"),
+        Line::from("Global: d Debug panel | ? Close help | q / Ctrl+C Quit"),
+    ];
+    frame.render_widget(
+        Paragraph::new(lines)
+            .block(bordered_block("Keyboard Shortcuts", state))
+            .wrap(Wrap { trim: true }),
+        popup,
+    );
+}
+
+fn draw_prompt_overlay(
+    frame: &mut Frame<'_>,
+    area: Rect,
+    state: &TuiState,
+    title: &str,
+    value: &str,
+) {
+    let width = area.width.saturating_sub(6).clamp(20, 74);
+    let height = 3.min(area.height);
+    let x = area.x + (area.width.saturating_sub(width)) / 2;
+    let y = area.y + (area.height.saturating_sub(height)) / 2;
+    let popup = Rect::new(x, y, width, height);
+    frame.render_widget(Clear, popup);
+    frame.render_widget(
+        Paragraph::new(format!("{value}_")).block(bordered_block(title, state)),
+        popup,
+    );
+}
+
+fn draw_conflict_overlay<B: DisplayBackend>(
+    frame: &mut Frame<'_>,
+    area: Rect,
+    state: &mut TuiState,
+    controller: &SessionController<B>,
+    query: &str,
+    client_ids: &[u32],
+) {
+    let popup = centered_rect(area, 90, 65);
+    frame.render_widget(Clear, popup);
+    let Some(snap) = &controller.list_state().snapshot else {
+        return;
+    };
+
+    let header = Row::new(vec![
+        "#",
+        "App Name",
+        "PID",
+        "Client ID",
+        "Window Title",
+        "Objects",
+        "Memory",
+        "Status",
+    ])
+    .style(
+        Style::default()
+            .fg(state.palette.accent)
+            .add_modifier(Modifier::BOLD),
+    );
+
+    let rows: Vec<Row<'_>> = client_ids
+        .iter()
+        .enumerate()
+        .filter_map(|(pos, &cid)| {
+            let client = snap.clients.iter().find(|c| c.client_id == cid)?;
+            let pid = client.pid.map_or_else(|| "-".to_owned(), |p| p.to_string());
+            let title = primary_window_title(snap, cid)
+                .map(|t| sanitize_display_text(&t))
+                .unwrap_or_else(|| "-".to_owned());
+            Some(Row::new(vec![
+                Cell::from((pos + 1).to_string()),
+                Cell::from(sanitize_display_text(&format_client_badge_name(client))),
+                Cell::from(pid),
+                Cell::from(format_client_id(cid)),
+                Cell::from(truncate_chars(&title, 18)),
+                Cell::from(client.total_objects.to_string()),
+                Cell::from(format_bytes_compact(client.total_estimated_bytes)),
+                Cell::from(client.process_status.as_str()),
+            ]))
+        })
+        .collect();
+
+    let title = format!("Multiple matches for '-a {query}' (1-9 or Enter, Esc cancel)");
+    let table = Table::new(
+        rows,
+        [
+            Constraint::Length(3),
+            Constraint::Percentage(22),
+            Constraint::Length(7),
+            Constraint::Length(11),
+            Constraint::Percentage(22),
+            Constraint::Length(7),
+            Constraint::Length(9),
+            Constraint::Min(10),
+        ],
+    )
+    .header(header)
+    .block(bordered_block(&title, state))
+    .row_highlight_style(state.palette.selected_row_style());
+    frame.render_stateful_widget(table, popup, &mut state.conflict_table);
+}
+
+fn format_leak_badge(status: LeakStatus, glyphs: GlyphSet) -> String {
+    match status {
+        LeakStatus::Ok => status.as_str().to_owned(),
+        LeakStatus::Growing => format!("{} {}", glyphs.arrow_up, status.as_str()),
+        LeakStatus::SuspectedLeak => format!("{} {}", glyphs.marker_leak, status.as_str()),
+        LeakStatus::OrphanedLeak => format!("{} {}", glyphs.marker_orphan, status.as_str()),
+    }
+}
+
+fn bordered_block<'a>(title: &'a str, state: &TuiState) -> Block<'a> {
+    Block::default()
+        .borders(Borders::ALL)
+        .border_set(state.glyphs.border_set())
+        .border_style(Style::default().fg(state.palette.border))
+        .title(Span::raw(format!(" {title} ")))
+}
+
+fn centered_rect(area: Rect, percent_x: u16, percent_y: u16) -> Rect {
+    let w = ((u32::from(area.width) * u32::from(percent_x)) / 100)
+        .max(10)
+        .min(u32::from(area.width)) as u16;
+    let h = ((u32::from(area.height) * u32::from(percent_y)) / 100)
+        .max(5)
+        .min(u32::from(area.height)) as u16;
+    let x = area.x + (area.width.saturating_sub(w)) / 2;
+    let y = area.y + (area.height.saturating_sub(h)) / 2;
+    Rect::new(x, y, w, h)
+}
+
+#[cfg(test)]
+mod tests {
+    use std::collections::BTreeMap;
+
+    use display_inspector_core::{
+        AppDetailedSnapshot, AppResourceSummary, ClientListSnapshot, ConnectionTarget,
+        ContainerKind, DisplayServerInfo, DisplayServerKind, ExtensionCapabilities, MockBackend,
+        PidSource, ProcessStatus, ResourceBreakdownRow, ResourceKind,
+    };
+    use ratatui::backend::TestBackend;
+    use ratatui::Terminal;
+
+    use super::*;
+
+    fn make_mock_controller() -> SessionController<MockBackend> {
+        let mut backend = MockBackend::new(ConnectionTarget::for_display(":0"));
+        let server = DisplayServerInfo {
+            kind: DisplayServerKind::Xorg,
+            display: Some(":0".to_owned()),
+            wayland_display: None,
+            xdg_session_type: Some("x11".to_owned()),
+            xdg_current_desktop: Some("fly".to_owned()),
+            xwayland_on_demand_idle: false,
+            vendor: "TestX".to_owned(),
+            release_number: 12_000_000,
+            protocol_version: (11, 0),
+            resource_id_base: 0x0100_0000,
+            resource_id_mask: 0x001f_ffff,
+            extensions: ExtensionCapabilities::default(),
+            timestamp: "2026-12-26 12:00:00".to_owned(),
+            poll_duration_ms: 2,
+            warnings: Vec::new(),
+        };
+        let c1 = AppResourceSummary {
+            app_name: "leaky-app".to_owned(),
+            is_self: false,
+            container: ContainerKind::Native,
+            client_id: 0x0200_0000,
+            client_mask: 0x001f_ffff,
+            pid: Some(500),
+            process_identity: None,
+            process_status: ProcessStatus::Running,
+            total_objects: 15,
+            pixmap_bytes: 2048,
+            other_resource_bytes: 0,
+            total_estimated_bytes: 2048,
+            leak_status: LeakStatus::Growing,
+            leak_reason: None,
+        };
+        let d1 = AppDetailedSnapshot {
+            summary: c1.clone(),
+            timestamp: "2026-12-26 12:00:00".to_owned(),
+            ppid: Some(1),
+            uid: Some(1000),
+            user_name: Some("dev".to_owned()),
+            exe_path: None,
+            cmdline: None,
+            proc_state_char: Some('S'),
+            vm_rss_bytes: Some(4096),
+            windows: Vec::new(),
+            resources: vec![ResourceBreakdownRow {
+                kind: ResourceKind::Cursor,
+                count: 15,
+                bytes: Some(0),
+                delta_count: 0,
+                delta_bytes: None,
+            }],
+            leak_explanations: Vec::new(),
+            pid_source: PidSource::XResLocalClientPid,
+            open_x11_sockets: Vec::new(),
+            debug_notes: Vec::new(),
+            trace_summary: None,
+        };
+        let mut details = BTreeMap::new();
+        details.insert(0x0200_0000, d1.clone());
+        let mut d2 = d1;
+        d2.summary.total_objects = 25;
+        d2.resources[0].count = 25;
+
+        backend.push_client_poll(Ok(ClientListSnapshot {
+            server,
+            clients: vec![c1],
+            details_by_client: details,
+        }));
+        backend.push_detail_poll(Ok(Some(d2.clone())));
+        let mut d3 = d2;
+        d3.summary.total_objects = 35;
+        d3.resources[0].count = 35;
+        backend.push_detail_poll(Ok(Some(d3)));
+
+        SessionController::new(backend, Language::En)
+    }
+
+    fn buffer_text(terminal: &Terminal<TestBackend>) -> String {
+        let buf = terminal.backend().buffer();
+        let mut out = String::new();
+        for y in 0..buf.area.height {
+            for x in 0..buf.area.width {
+                out.push_str(buf[(x, y)].symbol());
+            }
+            out.push('\n');
+        }
+        out
+    }
+
+    #[test]
+    fn renders_app_list_at_80x24_120x40_and_40x12_with_ascii_no_color() {
+        let mut controller = make_mock_controller();
+        controller.refresh_list_manual().unwrap();
+        let log_buffer = DebugLogBuffer::new(16);
+        let opts = TuiOptions {
+            use_color: false,
+            ascii: true,
+            show_debug: false,
+            default_output_path: None,
+            initial_conflict: None,
+        };
+
+        for (w, h) in [(80, 24), (120, 40), (40, 12)] {
+            let mut state = TuiState::new(&opts);
+            let backend = TestBackend::new(w, h);
+            let mut terminal = Terminal::new(backend).unwrap();
+            terminal
+                .draw(|f| draw(f, &mut state, &controller, &log_buffer))
+                .unwrap();
+            let text = buffer_text(&terminal);
+            assert!(
+                text.contains("leaky-app"),
+                "missing app at {w}x{h}:\n{text}"
+            );
+            assert!(
+                text.contains("Manual refresh") || text.contains("r:ref"),
+                "missing manual hint at {w}x{h}:\n{text}"
+            );
+            assert!(text.contains('+'), "expected ASCII border at {w}x{h}");
+            assert!(
+                text.is_ascii(),
+                "expected pure ASCII output in --ascii mode at {w}x{h}:\n{text}"
+            );
+        }
+    }
+
+    #[test]
+    fn renders_app_watch_with_newest_history_row_first() {
+        let mut controller = make_mock_controller();
+        controller.refresh_list_manual().unwrap();
+        let t0 = Instant::now();
+        controller.enter_watch(0x0200_0000, t0).unwrap();
+        let _ = controller
+            .poll_watch_now(t0 + Duration::from_secs(1))
+            .unwrap();
+
+        let log_buffer = DebugLogBuffer::new(16);
+        let opts = TuiOptions {
+            use_color: false,
+            ascii: true,
+            show_debug: true,
+            default_output_path: None,
+            initial_conflict: None,
+        };
+        let mut state = TuiState::new(&opts);
+        let backend = TestBackend::new(120, 40);
+        let mut terminal = Terminal::new(backend).unwrap();
+        terminal
+            .draw(|f| draw(f, &mut state, &controller, &log_buffer))
+            .unwrap();
+        let text = buffer_text(&terminal);
+        assert!(text.contains("Auto-refresh: 1s (LIVE)"));
+        assert!(text.contains("Records: 2 / 10000"));
+        assert!(text.contains("newest first"));
+        assert!(text.contains("Cursor"));
+
+        let pos_newest = text.find(" 35 ");
+        let pos_older = text.find(" 25 ");
+        assert!(pos_newest.is_some(), "missing newest count 35:\n{text}");
+        assert!(pos_older.is_some(), "missing older count 25:\n{text}");
+        assert!(
+            pos_newest < pos_older,
+            "newest history row (35) must appear before older row (25)"
+        );
+    }
+
+    #[test]
+    fn renders_conflict_picker_and_handles_digit_selection() {
+        let mut controller = make_mock_controller();
+        controller.refresh_list_manual().unwrap();
+        let opts = TuiOptions {
+            use_color: false,
+            ascii: true,
+            show_debug: false,
+            default_output_path: None,
+            initial_conflict: Some(("leaky".to_owned(), vec![0x0200_0000])),
+        };
+        let mut state = TuiState::new(&opts);
+        let log_buffer = DebugLogBuffer::new(16);
+        let backend = TestBackend::new(80, 24);
+        let mut terminal = Terminal::new(backend).unwrap();
+        terminal
+            .draw(|f| draw(f, &mut state, &controller, &log_buffer))
+            .unwrap();
+        let text = buffer_text(&terminal);
+        assert!(text.contains("Multiple matches"));
+
+        handle_key_event(
+            &mut state,
+            &mut controller,
+            KeyEvent::from(KeyCode::Char('1')),
+            Instant::now(),
+        );
+        assert!(matches!(controller.mode(), SessionMode::AppWatch { .. }));
+    }
+}

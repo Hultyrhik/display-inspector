@@ -12,8 +12,14 @@ repository = "https://github.com/hulty/display-inspector"
 authors = ["display-inspector contributors"]
 
 [workspace.dependencies]
+clap = { version = "4", features = ["derive"] }
+clap_complete = "4"
+clap_mangen = "0.2"
+crossterm = "0.28"
 display-inspector-core = { path = "crates/core" }
+ratatui = { version = "0.29", default-features = false, features = ["crossterm"] }
 rustix = { version = "1.1", default-features = false, features = ["event"] }
+signal-hook = "0.3"
 thiserror = "2"
 tracing = { version = "0.1", default-features = false, features = ["std"] }
 x11rb = { version = "0.13", features = ["composite", "res", "record", "randr", "render", "shm", "xfixes"] }
@@ -48,7 +54,13 @@ default = ["gui"]
 gui = []
 
 [dependencies]
+clap.workspace = true
+clap_complete.workspace = true
+clap_mangen.workspace = true
+crossterm.workspace = true
 display-inspector-core.workspace = true
+ratatui.workspace = true
+signal-hook.workspace = true
 tracing.workspace = true
 
 [lints]

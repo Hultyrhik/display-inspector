@@ -1,241 +1,468 @@
-//! CLI command router (minimal core + system-info + display probe + test-app fixtures;
-//! full `clap` + interactive `ratatui` TUI arrives in task 006).
+//! CLI/TUI command router for the unified `display-inspector` binary.
+//!
+//! Coordinates `clap` argument parsing, case-insensitive `-a` matching with conflict
+//! resolution, non-interactive `BrokenPipe`-safe snapshot output, interactive `ratatui` TUI,
+//! shell completions, manpage generation, and all core diagnostic subcommands.
 
-use std::path::PathBuf;
+pub mod args;
+pub mod match_app;
+pub mod render_once;
+pub mod terminal;
+pub mod tui;
+
+use std::io::Write;
+use std::path::Path;
 use std::process::ExitCode;
+use std::time::Instant;
 
+use clap::error::ErrorKind;
+use clap::Parser;
 use display_inspector_core::{
-    app_version, cleanup_retained_client, format_bytes_compact, format_client_id, init_logging,
-    run_test_app, sanitize_display_text, t, ConnectionTarget, DisplayBackend, ElementLeakTracker,
-    InspectorError, Language, LeakStatus, LogLevel, SystemDisplayProfile, TestAppConfig,
-    TestAppScenario, TextKey, VisualCaptureConfig, X11Backend, DEFAULT_LOG_CAPACITY,
+    app_version, cleanup_retained_client, current_local_timestamp, format_bytes_compact,
+    format_client_id, init_logging, run_test_app, sanitize_display_text, t, ConnectionTarget,
+    DebugLogBuffer, DisplayBackend, ElementLeakTracker, InspectorError, Language, LeakStatus,
+    LogLevel, SessionController, SystemDisplayProfile, TestAppConfig, TestAppScenario, TextKey,
+    VisualCaptureConfig, X11Backend, DEFAULT_LOG_CAPACITY,
 };
 
-#[derive(Debug, Default, PartialEq, Eq)]
-struct ParsedArgs {
-    show_help: bool,
-    show_version: bool,
-    gui: bool,
-    system_info: bool,
-    probe_display: bool,
-    inspect_visual: bool,
-    client_id: Option<u32>,
-    dump_visual: Option<PathBuf>,
-    only_leaking: bool,
-    display: Option<String>,
-    debug: bool,
-    log_file: Option<PathBuf>,
-    test_app: Option<TestAppCliArgs>,
-}
+use args::{generate_completions, generate_manpage, Cli, Commands, TestAppArgs};
+use match_app::{match_app_in_snapshot, AppMatchOutcome, AppMatchQuery};
+use render_once::{
+    write_app_detail_once, write_client_list_once, write_conflict_table, write_not_found_report,
+    OnceRenderOptions,
+};
+use terminal::{
+    is_interactive_tty, register_shutdown_signals, resolve_ascii_from_env, resolve_color_from_env,
+    write_stderr_safe, write_stdout_safe, ColorMode, TerminalGuard,
+};
+use tui::{run_tui_loop, TuiOptions};
 
-#[derive(Debug, Default, PartialEq, Eq)]
-struct TestAppCliArgs {
-    list: bool,
-    scenario: Option<String>,
-    count: Option<u32>,
-    hold_ms: Option<u64>,
-    step_delay_ms: Option<u64>,
-    pixmap_size: Option<(u16, u16)>,
-    allow_large: bool,
-    cleanup_xid: Option<u32>,
-}
+/// Runs the CLI command router and returns the process exit code.
+pub fn run(args: &[String], lang: Language) -> ExitCode {
+    let mut full_args = Vec::with_capacity(args.len() + 1);
+    full_args.push("display-inspector".to_owned());
+    full_args.extend_from_slice(args);
 
-fn parse_u32_hex_or_dec(raw: &str) -> Result<u32, InspectorError> {
-    let trimmed = raw.trim();
-    let parsed = if let Some(hex) = trimmed
-        .strip_prefix("0x")
-        .or_else(|| trimmed.strip_prefix("0X"))
-    {
-        u32::from_str_radix(hex, 16)
+    let cli = match Cli::try_parse_from(&full_args) {
+        Ok(parsed) => parsed,
+        Err(err) => {
+            return match err.kind() {
+                ErrorKind::DisplayHelp | ErrorKind::DisplayVersion => {
+                    let _ = write_stdout_safe(&err.to_string());
+                    ExitCode::SUCCESS
+                }
+                _ => {
+                    let wrapped = InspectorError::Config {
+                        detail: err.to_string().trim().to_owned(),
+                    };
+                    let report = wrapped.to_report(lang);
+                    let _ = write_stderr_safe(&report.format_human(lang, false));
+                    ExitCode::from(2)
+                }
+            };
+        }
+    };
+
+    // Packaging helpers (completions / manpage) need no logger initialization.
+    if let Some(dir) = cli.generate_manpage.as_deref() {
+        return match generate_manpage(dir) {
+            Ok(path) => {
+                let _ = write_stdout_safe(&format!("Generated manpage: {}\n", path.display()));
+                ExitCode::SUCCESS
+            }
+            Err(err) => {
+                let report = err.to_report(lang);
+                let _ = write_stderr_safe(&report.format_human(lang, cli.debug));
+                ExitCode::FAILURE
+            }
+        };
+    }
+
+    if let Some(Commands::Completions { shell }) = cli.command {
+        let mut buf = Vec::new();
+        generate_completions(shell, &mut buf);
+        let text = String::from_utf8_lossy(&buf);
+        let _ = write_stdout_safe(&text);
+        return ExitCode::SUCCESS;
+    }
+
+    let level = if cli.debug {
+        LogLevel::Debug
     } else {
-        trimmed.parse::<u32>()
+        LogLevel::Info
     };
-    parsed.map_err(|_| InspectorError::Config {
-        detail: format!("invalid XID value '{raw}' (expected hex like 0x00400000 or decimal)"),
-    })
-}
-
-fn parse_dimensions(raw: &str) -> Result<(u16, u16), InspectorError> {
-    let Some((w_str, h_str)) = raw.split_once('x').or_else(|| raw.split_once('X')) else {
-        return Err(InspectorError::Config {
-            detail: format!("invalid --pixmap-size '{raw}' (expected WxH, e.g. 64x64)"),
-        });
+    let log_buffer = match init_logging(DEFAULT_LOG_CAPACITY, cli.log_file.as_deref(), level) {
+        Ok(buf) => buf,
+        Err(err) => {
+            let report = err.to_report(lang);
+            let _ = write_stderr_safe(&report.format_human(lang, cli.debug));
+            return ExitCode::FAILURE;
+        }
     };
-    let w = w_str
-        .trim()
-        .parse::<u16>()
-        .map_err(|_| InspectorError::Config {
-            detail: format!("invalid width in --pixmap-size '{raw}'"),
-        })?;
-    let h = h_str
-        .trim()
-        .parse::<u16>()
-        .map_err(|_| InspectorError::Config {
-            detail: format!("invalid height in --pixmap-size '{raw}'"),
-        })?;
-    Ok((w, h))
+
+    tracing::info!(
+        version = app_version(),
+        lang = lang.code(),
+        "display-inspector initialized"
+    );
+
+    if let Some(Commands::TestApp(ref sub)) = cli.command {
+        return run_test_app_subcommand(sub, cli.display.clone(), cli.debug, lang);
+    }
+
+    if cli.gui {
+        #[cfg(feature = "gui")]
+        {
+            return crate::gui::run(lang, &log_buffer);
+        }
+        #[cfg(not(feature = "gui"))]
+        {
+            let err = InspectorError::Config {
+                detail: t(lang, TextKey::GuiFeatureDisabled).to_owned(),
+            };
+            let report = err.to_report(lang);
+            let _ = write_stderr_safe(&report.format_human(lang, true));
+            return ExitCode::FAILURE;
+        }
+    }
+
+    if cli.inspect_visual {
+        return run_inspect_visual(
+            cli.display.clone(),
+            cli.id,
+            cli.dump_visual.as_deref(),
+            cli.leaks_only,
+            cli.debug,
+            lang,
+        );
+    }
+
+    if cli.probe_display {
+        return run_probe_display(cli.display.clone(), cli.debug, lang, &log_buffer);
+    }
+
+    if cli.system_info {
+        let profile = SystemDisplayProfile::collect();
+        let mut text = profile.format_human(lang, cli.debug);
+        if cli.debug {
+            text.push_str(&format!("--- {} ---\n", t(lang, TextKey::DebugPanelTitle)));
+            for entry in log_buffer.snapshot_newest_first() {
+                text.push_str(&entry.format_line());
+                text.push('\n');
+            }
+        }
+        let _ = write_stdout_safe(&text);
+        return ExitCode::SUCCESS;
+    }
+
+    let is_tty = is_interactive_tty();
+    let color_mode = ColorMode::from(cli.color);
+    let use_color = resolve_color_from_env(color_mode, is_tty);
+    let ascii = resolve_ascii_from_env(cli.ascii);
+    let has_selection = cli.app.is_some() || cli.pid.is_some() || cli.id.is_some();
+
+    if cli.once || !is_tty {
+        return run_non_interactive(&cli, has_selection, use_color, ascii, lang, &log_buffer);
+    }
+
+    run_interactive_tui(&cli, use_color, ascii, lang, &log_buffer)
 }
 
-fn parse_test_app_args(
-    args: &[String],
-    global_display: &mut Option<String>,
-    debug: &mut bool,
-) -> Result<TestAppCliArgs, InspectorError> {
-    let mut out = TestAppCliArgs::default();
-    let mut iter = args.iter();
-    while let Some(arg) = iter.next() {
-        match arg.as_str() {
-            "--list" => out.list = true,
-            "--scenario" => {
-                let value = iter.next().ok_or_else(|| InspectorError::Config {
-                    detail: "missing scenario name after --scenario".to_owned(),
-                })?;
-                out.scenario = Some(value.clone());
+fn run_non_interactive(
+    cli: &Cli,
+    has_selection: bool,
+    use_color: bool,
+    ascii: bool,
+    lang: Language,
+    log_buffer: &DebugLogBuffer,
+) -> ExitCode {
+    let target = match &cli.display {
+        Some(spec) => ConnectionTarget::for_display(spec.clone()),
+        None => ConnectionTarget::default(),
+    };
+
+    let backend = match X11Backend::connect(target) {
+        Ok(b) => b,
+        Err(err) => {
+            // In bare non-TTY invocations without --once or filters (e.g. headless smoke-run),
+            // report status cleanly without failing when no display server is attached.
+            if !cli.once && !has_selection && !cli.leaks_only && cli.output.is_none() {
+                let mut out = format!("{}\n", t(lang, TextKey::CliScaffoldReady));
+                out.push_str(&format!("Note: no active display server ({err})\n"));
+                if cli.debug {
+                    out.push_str(&format!("--- {} ---\n", t(lang, TextKey::DebugPanelTitle)));
+                    for entry in log_buffer.snapshot_newest_first() {
+                        out.push_str(&entry.format_line());
+                        out.push('\n');
+                    }
+                }
+                let _ = write_stdout_safe(&out);
+                return ExitCode::SUCCESS;
             }
-            "--display" | "-D" => {
-                let value = iter.next().ok_or_else(|| InspectorError::Config {
-                    detail: "missing display spec after --display".to_owned(),
-                })?;
-                *global_display = Some(value.clone());
+            let report = err.to_report(lang);
+            let _ = write_stderr_safe(&report.format_human(lang, cli.debug));
+            return ExitCode::FAILURE;
+        }
+    };
+
+    let mut controller = SessionController::new(backend, lang);
+    let snapshot = match controller.refresh_list_manual() {
+        Ok(s) => s.clone(),
+        Err(err) => {
+            let report = err.to_report(lang);
+            let _ = write_stderr_safe(&report.format_human(lang, cli.debug));
+            return ExitCode::FAILURE;
+        }
+    };
+
+    let opts = OnceRenderOptions {
+        use_color,
+        ascii,
+        debug: cli.debug,
+        leaks_only: cli.leaks_only,
+        lang,
+    };
+    let ts = current_local_timestamp();
+    let stdout = std::io::stdout();
+    let mut handle = stdout.lock();
+
+    if !has_selection {
+        let _ = write_client_list_once(&mut handle, &snapshot, &ts, opts, Some(log_buffer));
+        let _ = handle.flush();
+        return ExitCode::SUCCESS;
+    }
+
+    let query = AppMatchQuery {
+        name: cli.app.clone(),
+        pid: cli.pid,
+        client_id: cli.id,
+    };
+    let label = query
+        .name
+        .clone()
+        .or_else(|| query.pid.map(|p| format!("pid:{p}")))
+        .or_else(|| query.client_id.map(format_client_id))
+        .unwrap_or_default();
+
+    match match_app_in_snapshot(&snapshot, &query) {
+        AppMatchOutcome::Single(idx) => {
+            let client_id = snapshot.clients[idx].client_id;
+            let _ = controller.enter_watch(client_id, Instant::now());
+            if let Some(detail) = snapshot.details_by_client.get(&client_id) {
+                let _ = write_app_detail_once(&mut handle, detail, &ts, opts, Some(log_buffer));
+                let _ = handle.flush();
             }
-            "--count" => {
-                let value = iter.next().ok_or_else(|| InspectorError::Config {
-                    detail: "missing integer after --count".to_owned(),
-                })?;
-                let parsed = value.parse::<u32>().map_err(|_| InspectorError::Config {
-                    detail: format!("invalid --count value '{value}'"),
-                })?;
-                out.count = Some(parsed);
+            if let Some(out_path) = cli.output.as_deref() {
+                match controller.export_history_txt(out_path) {
+                    Ok(report) => {
+                        let _ = write_stderr_safe(&format!(
+                            "Exported {} record(s) to {}\n",
+                            report.records_written,
+                            report.path.display()
+                        ));
+                    }
+                    Err(err) => {
+                        let report = err.to_report(lang);
+                        let _ = write_stderr_safe(&report.format_human(lang, cli.debug));
+                        return ExitCode::FAILURE;
+                    }
+                }
             }
-            "--hold-ms" => {
-                let value = iter.next().ok_or_else(|| InspectorError::Config {
-                    detail: "missing milliseconds after --hold-ms".to_owned(),
-                })?;
-                let parsed = value.parse::<u64>().map_err(|_| InspectorError::Config {
-                    detail: format!("invalid --hold-ms value '{value}'"),
-                })?;
-                out.hold_ms = Some(parsed);
-            }
-            "--step-delay-ms" => {
-                let value = iter.next().ok_or_else(|| InspectorError::Config {
-                    detail: "missing milliseconds after --step-delay-ms".to_owned(),
-                })?;
-                let parsed = value.parse::<u64>().map_err(|_| InspectorError::Config {
-                    detail: format!("invalid --step-delay-ms value '{value}'"),
-                })?;
-                out.step_delay_ms = Some(parsed);
-            }
-            "--pixmap-size" => {
-                let value = iter.next().ok_or_else(|| InspectorError::Config {
-                    detail: "missing WxH after --pixmap-size".to_owned(),
-                })?;
-                out.pixmap_size = Some(parse_dimensions(value)?);
-            }
-            "--cleanup-xid" => {
-                let value = iter.next().ok_or_else(|| InspectorError::Config {
-                    detail: "missing XID after --cleanup-xid".to_owned(),
-                })?;
-                out.cleanup_xid = Some(parse_u32_hex_or_dec(value)?);
-            }
-            "--allow-large" => out.allow_large = true,
-            "--debug" => *debug = true,
-            other => {
-                return Err(InspectorError::Config {
-                    detail: format!("unknown test-app argument: {other}"),
-                });
-            }
+            ExitCode::SUCCESS
+        }
+        AppMatchOutcome::Conflict(indices) => {
+            let stderr = std::io::stderr();
+            let mut err_handle = stderr.lock();
+            let _ = write_conflict_table(&mut err_handle, &label, &snapshot, &indices, ascii);
+            let _ = err_handle.flush();
+            ExitCode::from(2)
+        }
+        AppMatchOutcome::NotFound {
+            suggestions,
+            wayland_active,
+            wayland_processes,
+        } => {
+            let stderr = std::io::stderr();
+            let mut err_handle = stderr.lock();
+            let _ = write_not_found_report(
+                &mut err_handle,
+                &label,
+                &suggestions,
+                wayland_active,
+                &wayland_processes,
+                lang,
+                cli.debug,
+            );
+            let _ = err_handle.flush();
+            ExitCode::from(2)
         }
     }
-    Ok(out)
 }
 
-fn parse_args(args: &[String]) -> Result<ParsedArgs, InspectorError> {
-    let mut parsed = ParsedArgs::default();
-    if let Some(first) = args.first() {
-        if first == "test-app" {
-            let sub = parse_test_app_args(&args[1..], &mut parsed.display, &mut parsed.debug)?;
-            parsed.test_app = Some(sub);
-            return Ok(parsed);
+fn run_interactive_tui(
+    cli: &Cli,
+    use_color: bool,
+    ascii: bool,
+    lang: Language,
+    log_buffer: &DebugLogBuffer,
+) -> ExitCode {
+    let target = match &cli.display {
+        Some(spec) => ConnectionTarget::for_display(spec.clone()),
+        None => ConnectionTarget::default(),
+    };
+    let backend = match X11Backend::connect(target) {
+        Ok(b) => b,
+        Err(err) => {
+            let report = err.to_report(lang);
+            let _ = write_stderr_safe(&report.format_human(lang, cli.debug));
+            return ExitCode::FAILURE;
+        }
+    };
+
+    let mut controller = SessionController::new(backend, lang);
+    if cli.leaks_only {
+        let ls = controller.list_state_mut();
+        ls.leaks_only = true;
+        ls.hide_self = true;
+    }
+
+    let snapshot = match controller.refresh_list_manual() {
+        Ok(s) => s.clone(),
+        Err(err) => {
+            let report = err.to_report(lang);
+            let _ = write_stderr_safe(&report.format_human(lang, cli.debug));
+            return ExitCode::FAILURE;
+        }
+    };
+
+    let mut initial_conflict: Option<(String, Vec<u32>)> = None;
+    let has_selection = cli.app.is_some() || cli.pid.is_some() || cli.id.is_some();
+
+    if has_selection {
+        let query = AppMatchQuery {
+            name: cli.app.clone(),
+            pid: cli.pid,
+            client_id: cli.id,
+        };
+        let label = query
+            .name
+            .clone()
+            .or_else(|| query.pid.map(|p| format!("pid:{p}")))
+            .or_else(|| query.client_id.map(format_client_id))
+            .unwrap_or_default();
+
+        match match_app_in_snapshot(&snapshot, &query) {
+            AppMatchOutcome::Single(idx) => {
+                let cid = snapshot.clients[idx].client_id;
+                let _ = controller.enter_watch(cid, Instant::now());
+            }
+            AppMatchOutcome::Conflict(indices) => {
+                let ids: Vec<u32> = indices
+                    .iter()
+                    .map(|&i| snapshot.clients[i].client_id)
+                    .collect();
+                initial_conflict = Some((label, ids));
+            }
+            AppMatchOutcome::NotFound {
+                suggestions,
+                wayland_active,
+                wayland_processes,
+            } => {
+                let stderr = std::io::stderr();
+                let mut err_handle = stderr.lock();
+                let _ = write_not_found_report(
+                    &mut err_handle,
+                    &label,
+                    &suggestions,
+                    wayland_active,
+                    &wayland_processes,
+                    lang,
+                    cli.debug,
+                );
+                let _ = err_handle.flush();
+                return ExitCode::from(2);
+            }
         }
     }
 
-    let mut iter = args.iter();
-    while let Some(arg) = iter.next() {
-        match arg.as_str() {
-            "-h" | "--help" => parsed.show_help = true,
-            "-V" | "--version" => parsed.show_version = true,
-            "--gui" => parsed.gui = true,
-            "--system-info" => parsed.system_info = true,
-            "--probe-display" => parsed.probe_display = true,
-            "--inspect-visual" => parsed.inspect_visual = true,
-            "--only-leaking" => parsed.only_leaking = true,
-            "--client-id" => {
-                let value = iter.next().ok_or_else(|| InspectorError::Config {
-                    detail: "missing client XID after --client-id".to_owned(),
-                })?;
-                parsed.client_id = Some(parse_u32_hex_or_dec(value)?);
-            }
-            "--dump-visual" => {
-                let value = iter.next().ok_or_else(|| InspectorError::Config {
-                    detail: "missing directory path after --dump-visual".to_owned(),
-                })?;
-                parsed.dump_visual = Some(PathBuf::from(value));
-            }
-            "--display" | "-D" => {
-                let value = iter.next().ok_or_else(|| InspectorError::Config {
-                    detail: "missing display spec after --display".to_owned(),
-                })?;
-                parsed.display = Some(value.clone());
-            }
-            "--debug" => parsed.debug = true,
-            "--log-file" => {
-                let value = iter.next().ok_or_else(|| InspectorError::Config {
-                    detail: "missing path after --log-file".to_owned(),
-                })?;
-                parsed.log_file = Some(PathBuf::from(value));
-            }
-            other => {
-                return Err(InspectorError::Config {
-                    detail: format!("unknown argument: {other}"),
-                });
-            }
+    let shutdown = match register_shutdown_signals() {
+        Ok(flag) => flag,
+        Err(err) => {
+            let report = InspectorError::io("register signal handlers", None, err).to_report(lang);
+            let _ = write_stderr_safe(&report.format_human(lang, cli.debug));
+            return ExitCode::FAILURE;
+        }
+    };
+
+    let mut guard = match TerminalGuard::enter() {
+        Ok(g) => g,
+        Err(err) => {
+            let report = InspectorError::io("initialize terminal TUI", None, err).to_report(lang);
+            let _ = write_stderr_safe(&report.format_human(lang, cli.debug));
+            return ExitCode::FAILURE;
+        }
+    };
+
+    let opts = TuiOptions {
+        use_color,
+        ascii,
+        show_debug: cli.debug,
+        default_output_path: cli.output.clone(),
+        initial_conflict,
+    };
+
+    let res = run_tui_loop(
+        guard.terminal_mut(),
+        &mut controller,
+        log_buffer,
+        opts,
+        shutdown,
+    );
+    drop(guard);
+
+    match res {
+        Ok(()) => ExitCode::SUCCESS,
+        Err(err) => {
+            let report = InspectorError::io("TUI event loop", None, err).to_report(lang);
+            let _ = write_stderr_safe(&report.format_human(lang, cli.debug));
+            ExitCode::FAILURE
         }
     }
-    Ok(parsed)
 }
 
 fn run_test_app_subcommand(
-    sub: &TestAppCliArgs,
+    sub: &TestAppArgs,
     display: Option<String>,
     debug: bool,
     lang: Language,
 ) -> ExitCode {
     if sub.list {
-        println!("Available test-app scenarios:");
+        let mut out = String::from("Available test-app scenarios:\n");
         for &scenario in TestAppScenario::ALL {
-            println!(
-                "  {:<26} [{:<13}] {}",
+            out.push_str(&format!(
+                "  {:<26} [{:<13}] {}\n",
                 scenario.as_str(),
                 scenario.category().as_str(),
                 scenario.description()
-            );
+            ));
         }
+        let _ = write_stdout_safe(&out);
         return ExitCode::SUCCESS;
     }
 
     if let Some(xid) = sub.cleanup_xid {
         match cleanup_retained_client(display.as_deref(), xid) {
             Ok(()) => {
-                println!(
-                    "Cleaned up retained client slot {} on display {}",
+                let _ = write_stdout_safe(&format!(
+                    "Cleaned up retained client slot {} on display {}\n",
                     format_client_id(xid),
                     display.as_deref().unwrap_or("<env>")
-                );
+                ));
                 return ExitCode::SUCCESS;
             }
             Err(err) => {
                 let report = err.to_report(lang);
-                eprint!("{}", report.format_human(lang, debug));
+                let _ = write_stderr_safe(&report.format_human(lang, debug));
                 return ExitCode::FAILURE;
             }
         }
@@ -247,7 +474,7 @@ fn run_test_app_subcommand(
                 .to_owned(),
         };
         let report = err.to_report(lang);
-        eprint!("{}", report.format_human(lang, debug));
+        let _ = write_stderr_safe(&report.format_human(lang, debug));
         return ExitCode::from(2);
     };
 
@@ -258,7 +485,7 @@ fn run_test_app_subcommand(
             ),
         };
         let report = err.to_report(lang);
-        eprint!("{}", report.format_human(lang, debug));
+        let _ = write_stderr_safe(&report.format_human(lang, debug));
         return ExitCode::from(2);
     };
 
@@ -281,12 +508,12 @@ fn run_test_app_subcommand(
 
     match run_test_app(&cfg) {
         Ok(summary) => {
-            print!("{}", summary.format_human());
+            let _ = write_stdout_safe(&summary.format_human());
             ExitCode::SUCCESS
         }
         Err(err) => {
             let report = err.to_report(lang);
-            eprint!("{}", report.format_human(lang, debug));
+            let _ = write_stderr_safe(&report.format_human(lang, debug));
             ExitCode::FAILURE
         }
     }
@@ -296,7 +523,7 @@ fn run_probe_display(
     display: Option<String>,
     debug: bool,
     lang: Language,
-    log_buffer: &display_inspector_core::DebugLogBuffer,
+    log_buffer: &DebugLogBuffer,
 ) -> ExitCode {
     let target = match display {
         Some(spec) => ConnectionTarget::for_display(spec),
@@ -306,7 +533,7 @@ fn run_probe_display(
         Ok(b) => b,
         Err(err) => {
             let report = err.to_report(lang);
-            eprint!("{}", report.format_human(lang, debug));
+            let _ = write_stderr_safe(&report.format_human(lang, debug));
             return ExitCode::FAILURE;
         }
     };
@@ -315,7 +542,7 @@ fn run_probe_display(
         Ok(s) => s,
         Err(err) => {
             let report = err.to_report(lang);
-            eprint!("{}", report.format_human(lang, debug));
+            let _ = write_stderr_safe(&report.format_human(lang, debug));
             return ExitCode::FAILURE;
         }
     };
@@ -328,8 +555,8 @@ fn run_probe_display(
         .filter(|c| c.leak_status != LeakStatus::Ok)
         .count();
 
-    println!(
-        "[{}] Display Probe: {} ({}) | Clients: {} | Objects: {} | Pixmap Mem: {} | Leaks: {} | Poll: {} ms",
+    let mut out = format!(
+        "[{}] Display Probe: {} ({}) | Clients: {} | Objects: {} | Pixmap Mem: {} | Leaks: {} | Poll: {} ms\n",
         snapshot.server.timestamp,
         snapshot.server.display.as_deref().unwrap_or("<unset>"),
         snapshot.server.kind.as_str(),
@@ -339,15 +566,15 @@ fn run_probe_display(
         leak_count,
         snapshot.server.poll_duration_ms,
     );
-    println!(
-        "{:<10} {:<8} {:<26} {:<14} {:>8} {:>10} {:<15}",
+    out.push_str(&format!(
+        "{:<10} {:<8} {:<26} {:<14} {:>8} {:>10} {:<15}\n",
         "CLIENT_ID", "PID", "APP_NAME", "STATUS", "OBJECTS", "PIXMAP_MEM", "LEAK_VERDICT"
-    );
+    ));
     for client in &snapshot.clients {
         let pid_str = client.pid.map_or_else(|| "-".to_owned(), |p| p.to_string());
         let name = sanitize_display_text(&client.display_name());
-        println!(
-            "{:<10} {:<8} {:<26} {:<14} {:>8} {:>10} {:<15}",
+        out.push_str(&format!(
+            "{:<10} {:<8} {:<26} {:<14} {:>8} {:>10} {:<15}\n",
             format_client_id(client.client_id),
             pid_str,
             name,
@@ -355,35 +582,37 @@ fn run_probe_display(
             client.total_objects,
             format_bytes_compact(client.pixmap_bytes),
             client.leak_status.as_str(),
-        );
+        ));
     }
 
     if debug {
-        println!(
-            "--- Server Extensions ---\n  XRes: {:?} | RECORD: {} | RandR: {} | SHM: {} | XFixes: {} | Render: {}",
+        out.push_str(&format!(
+            "--- Server Extensions ---\n  XRes: {:?} | RECORD: {} | RandR: {} | SHM: {} | XFixes: {} | Render: {}\n",
             snapshot.server.extensions.xres_version,
             snapshot.server.extensions.has_record,
             snapshot.server.extensions.has_randr,
             snapshot.server.extensions.has_shm,
             snapshot.server.extensions.has_xfixes,
             snapshot.server.extensions.has_render,
-        );
+        ));
         for warning in &snapshot.server.warnings {
-            println!("  warning: {warning}");
+            out.push_str(&format!("  warning: {warning}\n"));
         }
-        println!("--- {} ---", t(lang, TextKey::DebugPanelTitle));
+        out.push_str(&format!("--- {} ---\n", t(lang, TextKey::DebugPanelTitle)));
         for entry in log_buffer.snapshot_newest_first() {
-            println!("{}", entry.format_line());
+            out.push_str(&entry.format_line());
+            out.push('\n');
         }
     }
 
+    let _ = write_stdout_safe(&out);
     ExitCode::SUCCESS
 }
 
 fn run_inspect_visual(
     display: Option<String>,
     client_id: Option<u32>,
-    dump_dir: Option<&std::path::Path>,
+    dump_dir: Option<&Path>,
     only_leaking: bool,
     debug: bool,
     lang: Language,
@@ -396,7 +625,7 @@ fn run_inspect_visual(
         Ok(b) => b,
         Err(err) => {
             let report = err.to_report(lang);
-            eprint!("{}", report.format_human(lang, debug));
+            let _ = write_stderr_safe(&report.format_human(lang, debug));
             return ExitCode::FAILURE;
         }
     };
@@ -412,13 +641,14 @@ fn run_inspect_visual(
             {
                 Some(c) => c.client_id,
                 None => {
-                    eprintln!("No active display clients found to inspect visually.");
+                    let _ =
+                        write_stderr_safe("No active display clients found to inspect visually.\n");
                     return ExitCode::FAILURE;
                 }
             },
             Err(err) => {
                 let report = err.to_report(lang);
-                eprint!("{}", report.format_human(lang, debug));
+                let _ = write_stderr_safe(&report.format_human(lang, debug));
                 return ExitCode::FAILURE;
             }
         },
@@ -432,7 +662,7 @@ fn run_inspect_visual(
 
     match backend.capture_client_visuals(selected_id, &cfg, &mut tracker) {
         Ok(Some(snapshot)) => {
-            print!("{}", snapshot.format_human(debug));
+            let mut out = snapshot.format_human(debug);
             if let Some(dir) = dump_dir {
                 if let Err(err) = std::fs::create_dir_all(dir) {
                     let report = InspectorError::io(
@@ -441,7 +671,7 @@ fn run_inspect_visual(
                         err,
                     )
                     .to_report(lang);
-                    eprint!("{}", report.format_human(lang, debug));
+                    let _ = write_stderr_safe(&report.format_human(lang, debug));
                     return ExitCode::FAILURE;
                 }
                 let mut saved = 0usize;
@@ -462,213 +692,25 @@ fn run_inspect_visual(
                         }
                     }
                 }
-                println!("Saved {saved} captured PNG image(s) to {}", dir.display());
+                out.push_str(&format!(
+                    "Saved {saved} captured PNG image(s) to {}\n",
+                    dir.display()
+                ));
             }
+            let _ = write_stdout_safe(&out);
             ExitCode::SUCCESS
         }
         Ok(None) => {
-            eprintln!(
-                "Client {} was not found on the display server.",
+            let _ = write_stderr_safe(&format!(
+                "Client {} was not found on the display server.\n",
                 format_client_id(selected_id)
-            );
+            ));
             ExitCode::FAILURE
         }
         Err(err) => {
             let report = err.to_report(lang);
-            eprint!("{}", report.format_human(lang, debug));
+            let _ = write_stderr_safe(&report.format_human(lang, debug));
             ExitCode::FAILURE
         }
-    }
-}
-
-/// Runs the CLI command router and returns the process exit code.
-pub fn run(args: &[String], lang: Language) -> ExitCode {
-    let parsed = match parse_args(args) {
-        Ok(value) => value,
-        Err(err) => {
-            let report = err.to_report(lang);
-            eprint!("{}", report.format_human(lang, false));
-            return ExitCode::from(2);
-        }
-    };
-
-    if parsed.show_version {
-        println!("display-inspector {}", app_version());
-        return ExitCode::SUCCESS;
-    }
-
-    if parsed.show_help {
-        println!(
-            "display-inspector {} — {}",
-            app_version(),
-            t(lang, TextKey::AppDescription)
-        );
-        println!("{}", t(lang, TextKey::UsageHint));
-        println!(
-            "  --probe-display [--display <SPEC>] [--debug]   Single-shot X11 client & leak probe"
-        );
-        println!("  --inspect-visual [--client-id <HEX>] [--dump-visual <DIR>] [--only-leaking]");
-        println!("  test-app --list | --scenario <NAME> [...]      Run valid/leaking/invalid fixture app");
-        return ExitCode::SUCCESS;
-    }
-
-    let level = if parsed.debug {
-        LogLevel::Debug
-    } else {
-        LogLevel::Info
-    };
-    let log_buffer = match init_logging(DEFAULT_LOG_CAPACITY, parsed.log_file.as_deref(), level) {
-        Ok(buf) => buf,
-        Err(err) => {
-            let report = err.to_report(lang);
-            eprint!("{}", report.format_human(lang, parsed.debug));
-            return ExitCode::FAILURE;
-        }
-    };
-
-    tracing::info!(
-        version = app_version(),
-        lang = lang.code(),
-        "display-inspector initialized"
-    );
-
-    if let Some(ref sub) = parsed.test_app {
-        return run_test_app_subcommand(sub, parsed.display, parsed.debug, lang);
-    }
-
-    if parsed.gui {
-        #[cfg(feature = "gui")]
-        {
-            return crate::gui::run(lang, &log_buffer);
-        }
-        #[cfg(not(feature = "gui"))]
-        {
-            let err = InspectorError::Config {
-                detail: t(lang, TextKey::GuiFeatureDisabled).to_owned(),
-            };
-            let report = err.to_report(lang);
-            eprint!("{}", report.format_human(lang, true));
-            return ExitCode::FAILURE;
-        }
-    }
-
-    if parsed.inspect_visual {
-        return run_inspect_visual(
-            parsed.display,
-            parsed.client_id,
-            parsed.dump_visual.as_deref(),
-            parsed.only_leaking,
-            parsed.debug,
-            lang,
-        );
-    }
-
-    if parsed.probe_display {
-        return run_probe_display(parsed.display, parsed.debug, lang, &log_buffer);
-    }
-
-    if parsed.system_info {
-        let profile = SystemDisplayProfile::collect();
-        print!("{}", profile.format_human(lang, parsed.debug));
-        if parsed.debug {
-            println!("--- {} ---", t(lang, TextKey::DebugPanelTitle));
-            for entry in log_buffer.snapshot_newest_first() {
-                println!("{}", entry.format_line());
-            }
-        }
-        return ExitCode::SUCCESS;
-    }
-
-    println!("{}", t(lang, TextKey::CliScaffoldReady));
-    if parsed.debug {
-        println!("--- {} ---", t(lang, TextKey::DebugPanelTitle));
-        for entry in log_buffer.snapshot_newest_first() {
-            println!("{}", entry.format_line());
-        }
-    }
-
-    ExitCode::SUCCESS
-}
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-
-    fn s(items: &[&str]) -> Vec<String> {
-        items.iter().map(|v| (*v).to_owned()).collect()
-    }
-
-    #[test]
-    fn parses_supported_flags() {
-        let parsed = parse_args(&s(&[
-            "--gui",
-            "--system-info",
-            "--probe-display",
-            "--display",
-            ":99",
-            "--debug",
-            "--log-file",
-            "/tmp/di.log",
-        ]))
-        .unwrap();
-        assert!(parsed.gui);
-        assert!(parsed.system_info);
-        assert!(parsed.probe_display);
-        assert_eq!(parsed.display.as_deref(), Some(":99"));
-        assert!(parsed.debug);
-        assert_eq!(parsed.log_file, Some(PathBuf::from("/tmp/di.log")));
-    }
-
-    #[test]
-    fn parses_test_app_subcommand() {
-        let parsed = parse_args(&s(&[
-            "test-app",
-            "--scenario",
-            "leak-pixmap",
-            "--display",
-            ":120",
-            "--count",
-            "8",
-            "--pixmap-size",
-            "32x32",
-            "--hold-ms",
-            "100",
-        ]))
-        .unwrap();
-        assert_eq!(parsed.display.as_deref(), Some(":120"));
-        let sub = parsed.test_app.unwrap();
-        assert_eq!(sub.scenario.as_deref(), Some("leak-pixmap"));
-        assert_eq!(sub.count, Some(8));
-        assert_eq!(sub.pixmap_size, Some((32, 32)));
-        assert_eq!(sub.hold_ms, Some(100));
-    }
-
-    #[test]
-    fn parses_inspect_visual_flags() {
-        let parsed = parse_args(&s(&[
-            "--inspect-visual",
-            "--client-id",
-            "0x00400000",
-            "--dump-visual",
-            "/tmp/visual-out",
-            "--only-leaking",
-            "--display",
-            ":50",
-        ]))
-        .unwrap();
-        assert!(parsed.inspect_visual);
-        assert_eq!(parsed.client_id, Some(0x0040_0000));
-        assert_eq!(parsed.dump_visual, Some(PathBuf::from("/tmp/visual-out")));
-        assert!(parsed.only_leaking);
-        assert_eq!(parsed.display.as_deref(), Some(":50"));
-    }
-
-    #[test]
-    fn rejects_missing_values_and_unknown_flags() {
-        assert!(parse_args(&s(&["--log-file"])).is_err());
-        assert!(parse_args(&s(&["--display"])).is_err());
-        assert!(parse_args(&s(&["--nope"])).is_err());
-        assert!(parse_args(&s(&["test-app", "--unknown"])).is_err());
-        assert!(parse_args(&s(&["test-app", "--pixmap-size", "bad"])).is_err());
     }
 }

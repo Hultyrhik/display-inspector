@@ -1,0 +1,396 @@
+//! Command-line definition (`clap` derive), shell completions, and manpage generation.
+
+use std::io::Write;
+use std::path::{Path, PathBuf};
+
+use clap::{Args, CommandFactory, Parser, Subcommand, ValueEnum};
+use clap_complete::{generate, Shell};
+use clap_mangen::Man;
+use display_inspector_core::{app_version, InspectorError};
+
+use super::terminal::ColorMode;
+
+/// Color output mode argument for `clap`.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, ValueEnum, Default)]
+pub enum ColorArg {
+    #[default]
+    Auto,
+    Always,
+    Never,
+}
+
+impl From<ColorArg> for ColorMode {
+    fn from(value: ColorArg) -> Self {
+        match value {
+            ColorArg::Auto => Self::Auto,
+            ColorArg::Always => Self::Always,
+            ColorArg::Never => Self::Never,
+        }
+    }
+}
+
+/// Supported shell completion targets.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, ValueEnum)]
+pub enum ShellArg {
+    Bash,
+    Zsh,
+    Fish,
+}
+
+impl From<ShellArg> for Shell {
+    fn from(value: ShellArg) -> Self {
+        match value {
+            ShellArg::Bash => Self::Bash,
+            ShellArg::Zsh => Self::Zsh,
+            ShellArg::Fish => Self::Fish,
+        }
+    }
+}
+
+/// Linux display server resource inspector and leak detector (CLI, TUI, and GUI).
+#[derive(Debug, Clone, Parser)]
+#[command(
+    name = "display-inspector",
+    version = app_version(),
+    about = "Linux display server resource inspector and leak detector",
+    long_about = "Inspect X11/XWayland clients, detect live and post-exit resource leaks, monitor 1-second history (up to 10,000 records), and export diagnostic reports.",
+    after_help = "Examples:\n  display-inspector\n  display-inspector -a firefox\n  display-inspector -a firefox --once\n  display-inspector --leaks-only --once\n  display-inspector -a demo --pid 12345 -o report.txt\n  display-inspector --system-info --debug\n  display-inspector --probe-display --display :99\n  display-inspector completions bash"
+)]
+pub struct Cli {
+    /// Case-insensitive application selector (matches app name, WM_CLASS, exe basename, or window title).
+    #[arg(short = 'a', long = "app", value_name = "NAME")]
+    pub app: Option<String>,
+
+    /// Select or disambiguate a client by exact process ID.
+    #[arg(short = 'p', long = "pid", value_name = "PID")]
+    pub pid: Option<u32>,
+
+    /// Select or disambiguate a client by XID base (hex like 0x00400000 or decimal).
+    #[arg(
+        short = 'i',
+        long = "id",
+        alias = "client-id",
+        value_name = "XID",
+        value_parser = parse_u32_hex_or_dec
+    )]
+    pub id: Option<u32>,
+
+    /// Print a single non-interactive snapshot (client list or selected app) to stdout and exit.
+    #[arg(long = "once")]
+    pub once: bool,
+
+    /// Destination path for saving a plain-text (.txt) history report.
+    #[arg(short = 'o', long = "output", value_name = "PATH")]
+    pub output: Option<PathBuf>,
+
+    /// Show extended server diagnostics, poll timings, raw XIDs/atoms, and Debug Info log buffer.
+    #[arg(short = 'd', long = "debug", global = true)]
+    pub debug: bool,
+
+    /// Show only clients with leak or orphan indicators (always excludes [self]).
+    #[arg(long = "leaks-only", alias = "only-leaking")]
+    pub leaks_only: bool,
+
+    /// Control ANSI color output (auto respects NO_COLOR and TERM=dumb).
+    #[arg(long = "color", value_enum, default_value_t = ColorArg::Auto)]
+    pub color: ColorArg,
+
+    /// Force ASCII-only table borders and indicators (useful for Astra Linux TTY / legacy SSH).
+    #[arg(long = "ascii")]
+    pub ascii: bool,
+
+    /// Write structured tracing logs to the specified file.
+    #[arg(long = "log-file", value_name = "PATH")]
+    pub log_file: Option<PathBuf>,
+
+    /// Launch the graphical interface (single-binary GUI mode).
+    #[arg(short = 'g', long = "gui")]
+    pub gui: bool,
+
+    /// Target X11 display specification (e.g. :0, :99).
+    #[arg(short = 'D', long = "display", value_name = "SPEC", global = true)]
+    pub display: Option<String>,
+
+    /// Print full OS, display-stack, output-pipeline, and data-source provenance report.
+    #[arg(long = "system-info")]
+    pub system_info: bool,
+
+    /// Run a single-shot X11 client and leak probe table.
+    #[arg(long = "probe-display")]
+    pub probe_display: bool,
+
+    /// Capture visual elements (windows, pixmaps, cursor) for a client.
+    #[arg(long = "inspect-visual")]
+    pub inspect_visual: bool,
+
+    /// Directory to dump captured PNG visual elements into (with --inspect-visual).
+    #[arg(long = "dump-visual", value_name = "DIR")]
+    pub dump_visual: Option<PathBuf>,
+
+    /// Generate man page `display-inspector.1` into the specified directory (packaging helper).
+    #[arg(long = "generate-manpage", value_name = "DIR", hide = true)]
+    pub generate_manpage: Option<PathBuf>,
+
+    /// Subcommands for shell completions and built-in test fixture apps.
+    #[command(subcommand)]
+    pub command: Option<Commands>,
+}
+
+/// Top-level CLI subcommands.
+#[derive(Debug, Clone, Subcommand)]
+pub enum Commands {
+    /// Generate shell completion scripts for bash, zsh, or fish.
+    Completions {
+        /// Target shell.
+        #[arg(value_enum)]
+        shell: ShellArg,
+    },
+
+    /// Run built-in valid, leaking, or invalid test fixture applications.
+    #[command(name = "test-app")]
+    TestApp(TestAppArgs),
+}
+
+/// Arguments for the `test-app` fixture subcommand.
+#[derive(Debug, Clone, Default, Args)]
+pub struct TestAppArgs {
+    /// List all available fixture scenarios.
+    #[arg(long = "list")]
+    pub list: bool,
+
+    /// Scenario name to execute.
+    #[arg(long = "scenario", value_name = "NAME")]
+    pub scenario: Option<String>,
+
+    /// Number of test objects to create.
+    #[arg(long = "count", value_name = "N")]
+    pub count: Option<u32>,
+
+    /// How long to hold created resources (milliseconds).
+    #[arg(long = "hold-ms", value_name = "MS")]
+    pub hold_ms: Option<u64>,
+
+    /// Delay between creation steps (milliseconds).
+    #[arg(long = "step-delay-ms", value_name = "MS")]
+    pub step_delay_ms: Option<u64>,
+
+    /// Pixmap dimensions formatted as WxH (e.g. 64x64).
+    #[arg(long = "pixmap-size", value_name = "WxH", value_parser = parse_dimensions)]
+    pub pixmap_size: Option<(u16, u16)>,
+
+    /// Allow exceeding default fixture safety limits.
+    #[arg(long = "allow-large")]
+    pub allow_large: bool,
+
+    /// Clean up a retained client slot by XID base (hex or decimal).
+    #[arg(long = "cleanup-xid", value_name = "XID", value_parser = parse_u32_hex_or_dec)]
+    pub cleanup_xid: Option<u32>,
+}
+
+/// Parses an XID in hexadecimal (`0x...`) or decimal format.
+pub fn parse_u32_hex_or_dec(raw: &str) -> Result<u32, String> {
+    let trimmed = raw.trim();
+    let parsed = if let Some(hex) = trimmed
+        .strip_prefix("0x")
+        .or_else(|| trimmed.strip_prefix("0X"))
+    {
+        u32::from_str_radix(hex, 16)
+    } else {
+        trimmed.parse::<u32>()
+    };
+    parsed
+        .map_err(|_| format!("invalid XID value '{raw}' (expected hex like 0x00400000 or decimal)"))
+}
+
+/// Parses pixmap dimensions formatted as `WxH` (e.g. `64x64`).
+pub fn parse_dimensions(raw: &str) -> Result<(u16, u16), String> {
+    let Some((w_str, h_str)) = raw.split_once('x').or_else(|| raw.split_once('X')) else {
+        return Err(format!(
+            "invalid --pixmap-size '{raw}' (expected WxH, e.g. 64x64)"
+        ));
+    };
+    let w = w_str
+        .trim()
+        .parse::<u16>()
+        .map_err(|_| format!("invalid width in --pixmap-size '{raw}'"))?;
+    let h = h_str
+        .trim()
+        .parse::<u16>()
+        .map_err(|_| format!("invalid height in --pixmap-size '{raw}'"))?;
+    Ok((w, h))
+}
+
+/// Writes shell completion script for `shell` into `writer`.
+pub fn generate_completions(shell: ShellArg, writer: &mut impl Write) {
+    let mut cmd = Cli::command();
+    generate(Shell::from(shell), &mut cmd, "display-inspector", writer);
+}
+
+/// Renders and writes `display-inspector.1` man page into `dir`.
+pub fn generate_manpage(dir: &Path) -> Result<PathBuf, InspectorError> {
+    std::fs::create_dir_all(dir).map_err(|err| {
+        InspectorError::io(
+            "create manpage output directory",
+            Some(dir.to_path_buf()),
+            err,
+        )
+    })?;
+    let out_path = dir.join("display-inspector.1");
+    let cmd = Cli::command();
+    let man = Man::new(cmd);
+    let mut buf = Vec::new();
+    man.render(&mut buf)
+        .map_err(|err| InspectorError::io("render manpage", Some(out_path.clone()), err))?;
+    std::fs::write(&out_path, buf)
+        .map_err(|err| InspectorError::io("write manpage file", Some(out_path.clone()), err))?;
+    Ok(out_path)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn parse(args: &[&str]) -> Result<Cli, clap::Error> {
+        let mut full = Vec::with_capacity(args.len() + 1);
+        full.push("display-inspector");
+        full.extend_from_slice(args);
+        Cli::try_parse_from(full)
+    }
+
+    #[test]
+    fn parses_core_cli_flags() {
+        let cli = parse(&[
+            "-a",
+            "Firefox",
+            "-p",
+            "4242",
+            "-i",
+            "0x02400000",
+            "--once",
+            "-o",
+            "/tmp/out.txt",
+            "-d",
+            "--leaks-only",
+            "--color",
+            "never",
+            "--ascii",
+            "-D",
+            ":99",
+            "--log-file",
+            "/tmp/di.log",
+        ])
+        .unwrap();
+        assert_eq!(cli.app.as_deref(), Some("Firefox"));
+        assert_eq!(cli.pid, Some(4242));
+        assert_eq!(cli.id, Some(0x0240_0000));
+        assert!(cli.once);
+        assert_eq!(cli.output, Some(PathBuf::from("/tmp/out.txt")));
+        assert!(cli.debug);
+        assert!(cli.leaks_only);
+        assert_eq!(cli.color, ColorArg::Never);
+        assert!(cli.ascii);
+        assert_eq!(cli.display.as_deref(), Some(":99"));
+        assert_eq!(cli.log_file, Some(PathBuf::from("/tmp/di.log")));
+    }
+
+    #[test]
+    fn preserves_legacy_aliases_and_flags() {
+        let cli = parse(&[
+            "--gui",
+            "--system-info",
+            "--probe-display",
+            "--inspect-visual",
+            "--client-id",
+            "0x00400000",
+            "--dump-visual",
+            "/tmp/visual-out",
+            "--only-leaking",
+        ])
+        .unwrap();
+        assert!(cli.gui);
+        assert!(cli.system_info);
+        assert!(cli.probe_display);
+        assert!(cli.inspect_visual);
+        assert_eq!(cli.id, Some(0x0040_0000));
+        assert_eq!(cli.dump_visual, Some(PathBuf::from("/tmp/visual-out")));
+        assert!(cli.leaks_only);
+    }
+
+    #[test]
+    fn parses_test_app_subcommand_and_global_flags() {
+        let cli = parse(&[
+            "test-app",
+            "--scenario",
+            "leak-pixmap",
+            "--display",
+            ":120",
+            "--count",
+            "8",
+            "--pixmap-size",
+            "32x32",
+            "--hold-ms",
+            "100",
+            "--debug",
+        ])
+        .unwrap();
+        assert_eq!(cli.display.as_deref(), Some(":120"));
+        assert!(cli.debug);
+        let Some(Commands::TestApp(sub)) = cli.command else {
+            panic!("expected TestApp subcommand");
+        };
+        assert_eq!(sub.scenario.as_deref(), Some("leak-pixmap"));
+        assert_eq!(sub.count, Some(8));
+        assert_eq!(sub.pixmap_size, Some((32, 32)));
+        assert_eq!(sub.hold_ms, Some(100));
+    }
+
+    #[test]
+    fn parses_completions_and_generates_scripts() {
+        for (name, expected_needle) in [
+            ("bash", "display-inspector"),
+            ("zsh", "display-inspector"),
+            ("fish", "display-inspector"),
+        ] {
+            let cli = parse(&["completions", name]).unwrap();
+            let Some(Commands::Completions { shell }) = cli.command else {
+                panic!("expected Completions subcommand");
+            };
+            let mut buf = Vec::new();
+            generate_completions(shell, &mut buf);
+            let script = String::from_utf8(buf).unwrap();
+            assert!(!script.is_empty());
+            assert!(script.contains(expected_needle));
+        }
+    }
+
+    #[test]
+    fn generates_manpage_file() {
+        let dir = std::env::temp_dir().join(format!("di-man-test-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        let path = generate_manpage(&dir).unwrap();
+        assert!(path.exists());
+        let text = std::fs::read_to_string(&path).unwrap();
+        assert!(text.contains("display-inspector"));
+        assert!(text.contains(".TH"));
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn rejects_invalid_flags_and_dimensions() {
+        assert!(parse(&["--invalid-smoke-flag"]).is_err());
+        assert!(parse(&["--log-file"]).is_err());
+        assert!(parse(&["--display"]).is_err());
+        assert!(parse(&["test-app", "--unknown"]).is_err());
+        assert!(parse(&["test-app", "--pixmap-size", "bad"]).is_err());
+        assert!(parse(&["--id", "not-hex"]).is_err());
+    }
+
+    #[test]
+    fn help_contains_system_info_and_examples() {
+        let mut cmd = Cli::command();
+        let help = cmd.render_help().to_string();
+        assert!(help.contains("--system-info"));
+        assert!(help.contains("--app"));
+        assert!(help.contains("completions"));
+    }
+}
