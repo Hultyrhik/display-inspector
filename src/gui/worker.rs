@@ -27,12 +27,21 @@ const WORKER_SLEEP_CAP: Duration = Duration::from_millis(80);
 #[derive(Debug)]
 pub enum WorkerCommand {
     RefreshList,
-    EnterWatch { client_id: u32 },
+    EnterWatch {
+        client_id: u32,
+    },
     ExitWatch,
     PauseWatch,
     ResumeWatch,
     PurgeUnchangedHistory,
-    ExportHistoryTxt { path: Option<PathBuf> },
+    ExportHistoryTxt {
+        path: Option<PathBuf>,
+    },
+    ExportSystemProfileTxt {
+        profile: Box<SystemDisplayProfile>,
+        include_debug: bool,
+        path: Option<PathBuf>,
+    },
     RefreshSystemProfile,
     Shutdown,
 }
@@ -410,6 +419,15 @@ fn worker_loop(
                     let _ = event_tx.try_send(WorkerEvent::ExportFinished { result });
                     ctx.request_repaint();
                 }
+                WorkerCommand::ExportSystemProfileTxt {
+                    profile,
+                    include_debug,
+                    path,
+                } => {
+                    let result = export_system_profile_atomic(&profile, lang, include_debug, path);
+                    let _ = event_tx.try_send(WorkerEvent::ExportFinished { result });
+                    ctx.request_repaint();
+                }
                 WorkerCommand::RefreshSystemProfile => {
                     let _ = event_tx.try_send(WorkerEvent::Status { busy: true });
                     ctx.request_repaint();
@@ -450,4 +468,47 @@ fn worker_loop(
             }
         }
     }
+}
+
+fn export_system_profile_atomic(
+    profile: &SystemDisplayProfile,
+    lang: Language,
+    include_debug: bool,
+    path: Option<PathBuf>,
+) -> Result<ExportReport, ErrorReport> {
+    let target_path = path.unwrap_or_else(|| {
+        let safe_ts = profile.collected_at.replace([':', ' '], "-");
+        let filename = format!("display-inspector-system-{safe_ts}.txt");
+        let base_dir = std::env::var_os("XDG_DOWNLOAD_DIR")
+            .or_else(|| std::env::var_os("HOME"))
+            .map(PathBuf::from)
+            .unwrap_or_else(std::env::temp_dir);
+        base_dir.join(filename)
+    });
+
+    let content = profile.format_human(lang, include_debug);
+    let tmp_path = target_path.with_extension("txt.tmp");
+    std::fs::write(&tmp_path, content.as_bytes()).map_err(|err| {
+        display_inspector_core::InspectorError::io(
+            "writing temporary system profile",
+            Some(tmp_path.clone()),
+            err,
+        )
+        .to_report(lang)
+    })?;
+    std::fs::rename(&tmp_path, &target_path).map_err(|err| {
+        let _ = std::fs::remove_file(&tmp_path);
+        display_inspector_core::InspectorError::io(
+            "renaming system profile export",
+            Some(target_path.clone()),
+            err,
+        )
+        .to_report(lang)
+    })?;
+
+    Ok(ExportReport {
+        path: target_path,
+        records_written: profile.sources.len(),
+        atomic_rename_used: true,
+    })
 }

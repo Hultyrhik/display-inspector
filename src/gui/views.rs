@@ -4,13 +4,17 @@ use std::cmp::Ordering;
 
 use display_inspector_core::{
     format_bytes_compact, format_client_id, t, AppListSortKey, AppResourceSummary, DebugLogBuffer,
-    Language, LeakStatus, LogLevel, SessionMode, TextKey, WatchState, DEFAULT_MAX_RECORDS,
+    InfoCategory, Language, LeakStatus, LogLevel, SessionMode, SourceAccessStatus,
+    SystemDisplayProfile, TextKey, WatchState, DEFAULT_MAX_RECORDS,
 };
 use egui::{Align, Color32, CornerRadius, Frame, Layout, RichText, ScrollArea, Stroke, Ui};
 
 use super::plot::{draw_multi_series_plot, PlotCache};
 use super::theme::{Palette, ThemeMode};
-use super::viewmodel::{AppWatchSubTab, ChartSeriesKey, GuiViewModel, TopTab};
+use super::viewmodel::{
+    format_uptime_compact, AppWatchSubTab, ChartSeriesKey, GuiViewModel, SourceStatusFilter,
+    SystemDisplayUiState, TopTab,
+};
 use super::worker::{SharedGuiState, WorkerCommand};
 
 /// User actions produced by view widgets and dispatched by `GuiApp`.
@@ -1053,8 +1057,11 @@ pub fn draw_system_display_view(
     pal: Palette,
     actions: &mut ViewActions,
 ) {
+    let lang = vm.lang;
+
+    // 1. Top action bar (strictly manual refresh, search, expand/collapse, copy, export .txt).
     ui.horizontal_wrapped(|ui| {
-        let refresh_lbl = match vm.lang {
+        let refresh_lbl = match lang {
             Language::Ru => "Обновить профиль (F5)",
             Language::En => "Refresh Profile (F5)",
         };
@@ -1069,87 +1076,1199 @@ pub fn draw_system_display_view(
         }
 
         if let Some(ref profile) = vm.system_profile {
-            ui.label(
-                RichText::new(format!(
-                    "{}  ({} ms)",
+            let collected_txt = match lang {
+                Language::Ru => format!(
+                    "{} UTC  (собрано за {} мс)",
                     profile.collected_at, profile.total_duration_ms
-                ))
-                .monospace()
-                .color(pal.accent),
-            );
-            if ui.button("Copy Summary").clicked() {
-                actions.copy_text = Some(profile.format_human(vm.lang, vm.show_debug_drawer));
+                ),
+                Language::En => format!(
+                    "{} UTC  (collected in {} ms)",
+                    profile.collected_at, profile.total_duration_ms
+                ),
+            };
+            ui.label(RichText::new(collected_txt).monospace().color(pal.accent));
+        }
+
+        ui.separator();
+
+        let search_hint = match lang {
+            Language::Ru => "Поиск по категориям, значениям и путям…",
+            Language::En => "Search categories, values, and paths…",
+        };
+        ui.add(
+            egui::TextEdit::singleline(&mut vm.sys_display.search_query)
+                .desired_width(250.0)
+                .hint_text(search_hint),
+        );
+        if vm.sys_display.has_active_filters() {
+            let clear_lbl = match lang {
+                Language::Ru => "Сбросить",
+                Language::En => "Clear",
+            };
+            if ui.small_button(clear_lbl).clicked() {
+                vm.sys_display.clear_filters();
+            }
+        }
+
+        ui.separator();
+
+        let expand_lbl = match lang {
+            Language::Ru => "Развернуть все",
+            Language::En => "Expand all",
+        };
+        if ui.small_button(expand_lbl).clicked() {
+            vm.sys_display.expand_all();
+        }
+        let collapse_lbl = match lang {
+            Language::Ru => "Свернуть все",
+            Language::En => "Collapse all",
+        };
+        if ui.small_button(collapse_lbl).clicked() {
+            vm.sys_display.collapse_all();
+        }
+
+        if let Some(ref profile) = vm.system_profile {
+            let copy_lbl = match lang {
+                Language::Ru => "Копировать сводку",
+                Language::En => "Copy Summary",
+            };
+            if ui.small_button(copy_lbl).clicked() {
+                actions.copy_text = Some(profile.format_human(lang, vm.show_debug_drawer));
+            }
+            let export_lbl = match lang {
+                Language::Ru => "Экспорт .txt",
+                Language::En => "Export .txt",
+            };
+            if ui.small_button(export_lbl).clicked() {
+                actions
+                    .commands
+                    .push(WorkerCommand::ExportSystemProfileTxt {
+                        profile: Box::new(profile.clone()),
+                        include_debug: vm.show_debug_drawer,
+                        path: None,
+                    });
             }
         }
     });
 
     ui.add_space(6.0);
 
-    let Some(ref profile) = vm.system_profile else {
-        ui.label(RichText::new("Collecting System & Display profile…").color(pal.text_muted));
+    let Some(profile) = vm.system_profile.clone() else {
+        let collecting_txt = match lang {
+            Language::Ru => "Сбор профиля системы и дисплея…",
+            Language::En => "Collecting System & Display profile…",
+        };
+        ui.label(RichText::new(collecting_txt).color(pal.text_muted));
         return;
     };
 
-    // Pipeline headline card.
-    Frame::new()
-        .fill(pal.bg_card)
-        .stroke(Stroke::new(1.0_f32, pal.border))
-        .corner_radius(CornerRadius::same(6))
-        .inner_margin(egui::Margin::same(12))
-        .show(ui, |ui| {
-            ui.label(
-                RichText::new(profile.pipeline.primary_method.badge(vm.lang))
-                    .strong()
-                    .size(15.0)
-                    .color(pal.accent),
-            );
-            ui.label(profile.pipeline.headline(vm.lang));
-            ui.add_space(6.0);
-            ui.horizontal_wrapped(|ui| {
-                for (i, stage) in profile.pipeline.stages.iter().enumerate() {
-                    if i > 0 {
-                        ui.label(RichText::new("→").color(pal.text_muted));
-                    }
-                    Frame::new()
-                        .fill(pal.bg_card_alt)
-                        .corner_radius(CornerRadius::same(4))
-                        .inner_margin(egui::Margin::symmetric(8, 4))
-                        .show(ui, |ui| {
-                            ui.vertical(|ui| {
-                                ui.label(RichText::new(stage.stage_name(vm.lang)).small().strong());
-                                ui.label(RichText::new(&stage.value).monospace().small());
-                            });
-                        });
-                }
-            });
-        });
-
-    ui.add_space(8.0);
+    let mut toggle_debug_drawer = false;
 
     ScrollArea::vertical()
         .id_salt("sys_display_scroll")
         .auto_shrink([false, false])
         .show(ui, |ui| {
-            ui.label(
-                RichText::new(format!(
-                    "Sources inspected: {} (read/found: {}, missing/unset: {}, denied: {}) — full interactive provenance explorer arrives in Task 025.",
-                    profile.sources_summary().total,
-                    profile.sources_summary().read_or_found,
-                    profile.sources_summary().missing_or_unset,
-                    profile.sources_summary().permission_denied
-                ))
-                .small()
-                .color(pal.text_muted),
-            );
+            // 2. Display Pipeline Hero Card.
+            draw_pipeline_hero_card(ui, &profile, lang, pal);
+            ui.add_space(10.0);
+
+            // 3. Collapsible categorized sections with inline source-filter badges.
+            for cat in InfoCategory::ALL {
+                let source_count = profile.sources_by_category(cat).len();
+                let is_expanded = vm.sys_display.is_expanded(cat);
+                let is_filtered = vm.sys_display.category_filter == Some(cat);
+                let cat_badge = category_summary_badge(&profile, cat, lang);
+
+                Frame::new()
+                    .fill(pal.bg_card)
+                    .stroke(Stroke::new(
+                        1.0_f32,
+                        if is_filtered { pal.accent } else { pal.border },
+                    ))
+                    .corner_radius(CornerRadius::same(6))
+                    .inner_margin(egui::Margin::same(10))
+                    .show(ui, |ui| {
+                        ui.horizontal_wrapped(|ui| {
+                            let arrow = if is_expanded { "▼" } else { "▶" };
+                            if ui
+                                .button(
+                                    RichText::new(format!("{arrow}  {}", cat.title(lang)))
+                                        .strong()
+                                        .size(14.0),
+                                )
+                                .clicked()
+                            {
+                                vm.sys_display.toggle_category(cat);
+                            }
+
+                            if !cat_badge.is_empty() {
+                                ui.label(RichText::new(cat_badge).small().color(pal.text_muted));
+                            }
+
+                            ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+                                let src_lbl = match lang {
+                                    Language::Ru => format!("Источники: {source_count}"),
+                                    Language::En => format!("Sources: {source_count}"),
+                                };
+                                let hover = match lang {
+                                    Language::Ru => {
+                                        "Фильтровать нижний реестр источников по этой категории"
+                                    }
+                                    Language::En => {
+                                        "Filter the Data Sources table below by this category"
+                                    }
+                                };
+                                if ui
+                                    .selectable_label(is_filtered, RichText::new(src_lbl).small())
+                                    .on_hover_text(hover)
+                                    .clicked()
+                                {
+                                    vm.sys_display.toggle_category_source_filter(cat);
+                                }
+                            });
+                        });
+
+                        if is_expanded {
+                            ui.add_space(6.0);
+                            ui.separator();
+                            ui.add_space(6.0);
+                            draw_category_body(
+                                ui,
+                                &profile,
+                                cat,
+                                &vm.sys_display,
+                                lang,
+                                pal,
+                                actions,
+                            );
+                        }
+                    });
+                ui.add_space(6.0);
+            }
+
             ui.add_space(4.0);
-            let report_text = profile.format_human(vm.lang, vm.show_debug_drawer);
-            ui.add(
-                egui::TextEdit::multiline(&mut report_text.as_str())
-                    .font(egui::TextStyle::Monospace)
-                    .desired_width(f32::INFINITY)
-                    .desired_rows(28),
+
+            // 4. Interactive Data Sources & Provenance Explorer.
+            draw_data_sources_section(ui, &profile, &mut vm.sys_display, lang, pal, actions);
+
+            ui.add_space(8.0);
+
+            // 5. Compact Debug & Diagnostics section.
+            draw_system_debug_diagnostics(
+                ui,
+                &profile,
+                lang,
+                pal,
+                actions,
+                &mut toggle_debug_drawer,
             );
         });
+
+    if toggle_debug_drawer {
+        vm.show_debug_drawer = !vm.show_debug_drawer;
+    }
+}
+
+fn draw_pipeline_hero_card(
+    ui: &mut Ui,
+    profile: &SystemDisplayProfile,
+    lang: Language,
+    pal: Palette,
+) {
+    let title = match lang {
+        Language::Ru => "Как работает вывод на экран на этой машине",
+        Language::En => "How Display Output Works on This Machine",
+    };
+
+    Frame::new()
+        .fill(pal.bg_card)
+        .stroke(Stroke::new(1.0_f32, pal.accent))
+        .corner_radius(CornerRadius::same(6))
+        .inner_margin(egui::Margin::same(12))
+        .show(ui, |ui| {
+            ui.horizontal_wrapped(|ui| {
+                ui.label(RichText::new(title).strong().size(15.0));
+                ui.separator();
+                ui.label(
+                    RichText::new(profile.pipeline.primary_method.badge(lang))
+                        .strong()
+                        .size(14.0)
+                        .color(pal.accent),
+                );
+                let mon_cnt = profile.connected_monitor_count();
+                let mon_lbl = match lang {
+                    Language::Ru => format!("Мониторов: {mon_cnt}"),
+                    Language::En => format!("Monitors: {mon_cnt}"),
+                };
+                ui.label(RichText::new(mon_lbl).small().color(if mon_cnt > 0 {
+                    pal.ok
+                } else {
+                    pal.text_muted
+                }));
+            });
+            ui.label(RichText::new(profile.pipeline.headline(lang)).color(pal.text_primary));
+            ui.add_space(8.0);
+
+            ui.horizontal_wrapped(|ui| {
+                ui.spacing_mut().item_spacing.x = 6.0;
+                ui.spacing_mut().item_spacing.y = 6.0;
+                for (i, stage) in profile.pipeline.stages.iter().enumerate() {
+                    if i > 0 {
+                        ui.label(RichText::new("→").strong().color(pal.accent));
+                    }
+                    Frame::new()
+                        .fill(pal.bg_card_alt)
+                        .stroke(Stroke::new(1.0_f32, pal.border))
+                        .corner_radius(CornerRadius::same(5))
+                        .inner_margin(egui::Margin::symmetric(10, 6))
+                        .show(ui, |ui| {
+                            ui.set_max_width(210.0);
+                            ui.vertical(|ui| {
+                                ui.label(
+                                    RichText::new(stage.stage_name(lang))
+                                        .small()
+                                        .strong()
+                                        .color(pal.accent),
+                                );
+                                ui.label(
+                                    RichText::new(&stage.value)
+                                        .monospace()
+                                        .strong()
+                                        .color(pal.text_primary),
+                                );
+                                let expl = stage.explanation(lang);
+                                if !expl.is_empty() {
+                                    ui.label(RichText::new(expl).small().color(pal.text_muted));
+                                }
+                            });
+                        });
+                }
+            });
+        });
+}
+
+fn category_summary_badge(
+    profile: &SystemDisplayProfile,
+    cat: InfoCategory,
+    lang: Language,
+) -> String {
+    match cat {
+        InfoCategory::OsPlatform => profile.os.arch.to_owned(),
+        InfoCategory::SecurityAndSession => {
+            if let Some(ref remote) = profile.security.remote_session_kind {
+                remote.clone()
+            } else if profile.security.parsec_detected {
+                "PARSEC".to_owned()
+            } else {
+                String::new()
+            }
+        }
+        InfoCategory::DisplayServerAndStack => {
+            let procs = profile.display_stack.processes.len();
+            let socks = profile.display_stack.sockets.len();
+            match lang {
+                Language::Ru => format!("процессов: {procs} · сокетов: {socks}"),
+                Language::En => format!("processes: {procs} · sockets: {socks}"),
+            }
+        }
+        InfoCategory::GraphicsAndMonitors => {
+            let gpus = profile.graphics.gpus.len();
+            let mons = profile.connected_monitor_count();
+            match lang {
+                Language::Ru => format!("GPU: {gpus} · мониторов: {mons}"),
+                Language::En => format!("GPUs: {gpus} · monitors: {mons}"),
+            }
+        }
+        InfoCategory::FontsAndLibraries => {
+            let fonts = profile.graphics.cyrillic_font_matches.len();
+            let libs_found = profile
+                .graphics
+                .gui_libraries
+                .iter()
+                .filter(|l| l.found_path.is_some())
+                .count();
+            let libs_total = profile.graphics.gui_libraries.len();
+            match lang {
+                Language::Ru => {
+                    format!("кириллица: {fonts} · библиотек: {libs_found}/{libs_total}")
+                }
+                Language::En => format!("cyrillic: {fonts} · libs: {libs_found}/{libs_total}"),
+            }
+        }
+    }
+}
+
+fn draw_category_body(
+    ui: &mut Ui,
+    profile: &SystemDisplayProfile,
+    cat: InfoCategory,
+    sys_ui: &SystemDisplayUiState,
+    lang: Language,
+    pal: Palette,
+    actions: &mut ViewActions,
+) {
+    match cat {
+        InfoCategory::OsPlatform => {
+            let os = &profile.os;
+            let uptime_str = os.uptime_seconds.map(format_uptime_compact);
+            let rows: Vec<(&str, Option<&str>)> = match lang {
+                Language::Ru => vec![
+                    ("Дистрибутив", os.distro_pretty_name.as_deref()),
+                    ("ID / версия", os.distro_version.as_deref()),
+                    ("Astra версия", os.astra_version.as_deref()),
+                    ("Ядро (release)", os.kernel_release.as_deref()),
+                    ("Ядро (version)", os.kernel_version.as_deref()),
+                    ("Архитектура", Some(os.arch)),
+                    ("glibc", os.glibc_version.as_deref()),
+                    ("Init (PID 1)", os.init_process.as_deref()),
+                    ("Hostname", os.hostname.as_deref()),
+                    ("Uptime", uptime_str.as_deref()),
+                    ("Виртуализация", os.virtualization_hint.as_deref()),
+                    ("Контейнер", os.container_runtime.as_deref()),
+                ],
+                Language::En => vec![
+                    ("Distribution", os.distro_pretty_name.as_deref()),
+                    ("Version", os.distro_version.as_deref()),
+                    ("Astra Version", os.astra_version.as_deref()),
+                    ("Kernel Release", os.kernel_release.as_deref()),
+                    ("Kernel Version", os.kernel_version.as_deref()),
+                    ("Architecture", Some(os.arch)),
+                    ("glibc", os.glibc_version.as_deref()),
+                    ("Init (PID 1)", os.init_process.as_deref()),
+                    ("Hostname", os.hostname.as_deref()),
+                    ("Uptime", uptime_str.as_deref()),
+                    ("Virtualization", os.virtualization_hint.as_deref()),
+                    ("Container", os.container_runtime.as_deref()),
+                ],
+            };
+            draw_kv_grid(ui, "os_kv", &rows, sys_ui, pal, actions);
+        }
+        InfoCategory::SecurityAndSession => {
+            let sec = &profile.security;
+            let uid_gid = match (sec.uid, sec.gid) {
+                (Some(u), Some(g)) => Some(format!("{u} / {g}")),
+                (Some(u), None) => Some(u.to_string()),
+                _ => None,
+            };
+            let parsec_txt = if sec.parsec_detected {
+                sec.parsec_attr.as_deref().unwrap_or("detected")
+            } else {
+                "not detected"
+            };
+            let digsig_txt = if sec.astra_digsig_dir_present {
+                "present"
+            } else {
+                "absent"
+            };
+            let apparmor_txt = sec
+                .apparmor_enabled
+                .map(|e| if e { "enabled" } else { "disabled" });
+            let rows: Vec<(&str, Option<&str>)> = match lang {
+                Language::Ru => vec![
+                    ("UID / GID", uid_gid.as_deref()),
+                    ("Пользователь", sec.username.as_deref()),
+                    ("HOME", sec.home_dir.as_deref()),
+                    ("XDG_RUNTIME_DIR", sec.xdg_runtime_dir.as_deref()),
+                    ("/proc hidepid", sec.proc_hidepid.as_deref()),
+                    ("Astra PARSEC", Some(parsec_txt)),
+                    ("Astra ЗПС (digsig)", Some(digsig_txt)),
+                    ("AppArmor", apparmor_txt),
+                    ("AppArmor профиль", sec.apparmor_profile.as_deref()),
+                    ("SELinux", sec.selinux_mode.as_deref()),
+                    ("Удалённая сессия", sec.remote_session_kind.as_deref()),
+                    ("TERM", sec.term.as_deref()),
+                ],
+                Language::En => vec![
+                    ("UID / GID", uid_gid.as_deref()),
+                    ("Username", sec.username.as_deref()),
+                    ("HOME", sec.home_dir.as_deref()),
+                    ("XDG_RUNTIME_DIR", sec.xdg_runtime_dir.as_deref()),
+                    ("/proc hidepid", sec.proc_hidepid.as_deref()),
+                    ("Astra PARSEC", Some(parsec_txt)),
+                    ("Astra digsig (ЗПС)", Some(digsig_txt)),
+                    ("AppArmor", apparmor_txt),
+                    ("AppArmor Profile", sec.apparmor_profile.as_deref()),
+                    ("SELinux", sec.selinux_mode.as_deref()),
+                    ("Remote Session", sec.remote_session_kind.as_deref()),
+                    ("TERM", sec.term.as_deref()),
+                ],
+            };
+            draw_kv_grid(ui, "sec_kv", &rows, sys_ui, pal, actions);
+        }
+        InfoCategory::DisplayServerAndStack => {
+            let ds = &profile.display_stack;
+            let mut env_rows: Vec<(String, Option<&str>)> = vec![
+                ("XDG_SESSION_TYPE".to_owned(), ds.session_type.as_deref()),
+                (
+                    "XDG_CURRENT_DESKTOP".to_owned(),
+                    ds.current_desktop.as_deref(),
+                ),
+                ("DESKTOP_SESSION".to_owned(), ds.desktop_session.as_deref()),
+                ("DISPLAY".to_owned(), ds.display_env.as_deref()),
+                (
+                    "WAYLAND_DISPLAY".to_owned(),
+                    ds.wayland_display_env.as_deref(),
+                ),
+                ("XAUTHORITY".to_owned(), ds.xauthority_env.as_deref()),
+                ("XDG_SEAT".to_owned(), ds.seat.as_deref()),
+                ("XDG_VTNR".to_owned(), ds.vtnr.as_deref()),
+            ];
+            for (k, v) in &ds.toolkit_hints {
+                env_rows.push((k.clone(), Some(v.as_str())));
+            }
+            let env_refs: Vec<(&str, Option<&str>)> =
+                env_rows.iter().map(|(k, v)| (k.as_str(), *v)).collect();
+            draw_kv_grid(ui, "ds_env_kv", &env_refs, sys_ui, pal, actions);
+
+            ui.add_space(6.0);
+            let proc_hdr = match lang {
+                Language::Ru => format!("Процессы графического стека ({})", ds.processes.len()),
+                Language::En => format!("Graphics-Stack Processes ({})", ds.processes.len()),
+            };
+            ui.label(RichText::new(proc_hdr).strong());
+            if ds.processes.is_empty() {
+                ui.label(RichText::new("—").small().color(pal.text_muted));
+            } else {
+                egui::Grid::new("ds_procs_grid")
+                    .striped(true)
+                    .spacing([12.0, 4.0])
+                    .show(ui, |ui| {
+                        ui.label(RichText::new("PID").strong().small());
+                        ui.label(
+                            RichText::new(if lang == Language::Ru {
+                                "Роль"
+                            } else {
+                                "Role"
+                            })
+                            .strong()
+                            .small(),
+                        );
+                        ui.label(RichText::new("comm").strong().small());
+                        ui.label(RichText::new("cmdline (sanitized)").strong().small());
+                        ui.end_row();
+                        for p in &ds.processes {
+                            if !sys_ui.matches_text(&p.comm)
+                                && !sys_ui.matches_text(&p.cmdline)
+                                && !sys_ui.matches_text(p.role.label(lang))
+                            {
+                                continue;
+                            }
+                            ui.label(RichText::new(p.pid.to_string()).monospace().small());
+                            ui.label(RichText::new(p.role.label(lang)).small().color(pal.accent));
+                            ui.label(RichText::new(&p.comm).monospace().small());
+                            ui.label(RichText::new(&p.cmdline).monospace().small());
+                            ui.end_row();
+                        }
+                    });
+            }
+
+            ui.add_space(6.0);
+            let sock_hdr = match lang {
+                Language::Ru => format!("Сокеты дисплейных серверов ({})", ds.sockets.len()),
+                Language::En => format!("Display Server Sockets ({})", ds.sockets.len()),
+            };
+            ui.label(RichText::new(sock_hdr).strong());
+            if ds.sockets.is_empty() {
+                ui.label(RichText::new("—").small().color(pal.text_muted));
+            } else {
+                egui::Grid::new("ds_socks_grid")
+                    .striped(true)
+                    .spacing([12.0, 4.0])
+                    .show(ui, |ui| {
+                        ui.label(
+                            RichText::new(if lang == Language::Ru {
+                                "Тип"
+                            } else {
+                                "Kind"
+                            })
+                            .strong()
+                            .small(),
+                        );
+                        ui.label(
+                            RichText::new(if lang == Language::Ru {
+                                "Путь"
+                            } else {
+                                "Path"
+                            })
+                            .strong()
+                            .small(),
+                        );
+                        ui.label(
+                            RichText::new(if lang == Language::Ru {
+                                "Доступ"
+                            } else {
+                                "Access"
+                            })
+                            .strong()
+                            .small(),
+                        );
+                        ui.label("");
+                        ui.end_row();
+                        for s in &ds.sockets {
+                            if !sys_ui.matches_text(&s.path) && !sys_ui.matches_text(s.kind.label())
+                            {
+                                continue;
+                            }
+                            ui.label(RichText::new(s.kind.label()).small());
+                            ui.label(RichText::new(&s.path).monospace().small());
+                            let (acc_txt, acc_col) = if s.accessible {
+                                ("OK", pal.ok)
+                            } else {
+                                ("DENIED", pal.orphaned)
+                            };
+                            ui.label(RichText::new(acc_txt).small().strong().color(acc_col));
+                            if ui.small_button("Copy").clicked() {
+                                actions.copy_text = Some(s.path.clone());
+                            }
+                            ui.end_row();
+                        }
+                    });
+            }
+
+            ui.add_space(6.0);
+            let auth_hdr = match lang {
+                Language::Ru => format!(
+                    "Файлы XAUTHORITY ({} — содержимое куки скрыто)",
+                    ds.auth_candidates.len()
+                ),
+                Language::En => format!(
+                    "XAUTHORITY Candidates ({} — cookie contents masked)",
+                    ds.auth_candidates.len()
+                ),
+            };
+            ui.label(RichText::new(auth_hdr).strong());
+            if ds.auth_candidates.is_empty() {
+                ui.label(RichText::new("—").small().color(pal.text_muted));
+            } else {
+                egui::Grid::new("ds_auth_grid")
+                    .striped(true)
+                    .spacing([12.0, 4.0])
+                    .show(ui, |ui| {
+                        ui.label(
+                            RichText::new(if lang == Language::Ru {
+                                "Путь"
+                            } else {
+                                "Path"
+                            })
+                            .strong()
+                            .small(),
+                        );
+                        ui.label(
+                            RichText::new(if lang == Language::Ru {
+                                "Статус"
+                            } else {
+                                "Status"
+                            })
+                            .strong()
+                            .small(),
+                        );
+                        ui.label(
+                            RichText::new(if lang == Language::Ru {
+                                "Размер"
+                            } else {
+                                "Size"
+                            })
+                            .strong()
+                            .small(),
+                        );
+                        ui.label("");
+                        ui.end_row();
+                        for a in &ds.auth_candidates {
+                            if !sys_ui.matches_text(&a.path) {
+                                continue;
+                            }
+                            ui.label(RichText::new(&a.path).monospace().small());
+                            ui.label(
+                                RichText::new(a.status.label(lang))
+                                    .small()
+                                    .strong()
+                                    .color(source_status_color(a.status, pal)),
+                            );
+                            let sz = a
+                                .size_bytes
+                                .map_or_else(|| "—".to_owned(), format_bytes_compact);
+                            ui.label(RichText::new(sz).monospace().small());
+                            if ui.small_button("Copy").clicked() {
+                                actions.copy_text = Some(a.path.clone());
+                            }
+                            ui.end_row();
+                        }
+                    });
+            }
+        }
+        InfoCategory::GraphicsAndMonitors => {
+            let g = &profile.graphics;
+
+            let gpu_hdr = match lang {
+                Language::Ru => format!("GPU-адаптеры ({})", g.gpus.len()),
+                Language::En => format!("GPU Adapters ({})", g.gpus.len()),
+            };
+            ui.label(RichText::new(gpu_hdr).strong());
+            if g.gpus.is_empty() {
+                ui.label(RichText::new("—").small().color(pal.text_muted));
+            } else {
+                ui.horizontal_wrapped(|ui| {
+                    for gpu in &g.gpus {
+                        Frame::new()
+                            .fill(pal.bg_card_alt)
+                            .stroke(Stroke::new(1.0_f32, pal.border))
+                            .corner_radius(CornerRadius::same(4))
+                            .inner_margin(egui::Margin::symmetric(8, 6))
+                            .show(ui, |ui| {
+                                ui.vertical(|ui| {
+                                    ui.label(
+                                        RichText::new(&gpu.card_name)
+                                            .monospace()
+                                            .strong()
+                                            .color(pal.accent),
+                                    );
+                                    ui.label(
+                                        RichText::new(format!(
+                                            "driver: {}",
+                                            gpu.driver.as_deref().unwrap_or("—")
+                                        ))
+                                        .monospace()
+                                        .small(),
+                                    );
+                                    if let Some(ref pci) = gpu.pci_id {
+                                        ui.label(
+                                            RichText::new(format!("PCI: {pci}"))
+                                                .monospace()
+                                                .small(),
+                                        );
+                                    }
+                                    if gpu.vendor_id.is_some() || gpu.device_id.is_some() {
+                                        ui.label(
+                                            RichText::new(format!(
+                                                "{}:{}",
+                                                gpu.vendor_id.as_deref().unwrap_or("?"),
+                                                gpu.device_id.as_deref().unwrap_or("?")
+                                            ))
+                                            .monospace()
+                                            .small()
+                                            .color(pal.text_muted),
+                                        );
+                                    }
+                                });
+                            });
+                    }
+                });
+            }
+
+            ui.add_space(6.0);
+            let mon_hdr = match lang {
+                Language::Ru => format!("Коннекторы и мониторы ({})", g.connectors.len()),
+                Language::En => format!("Connectors & Monitors ({})", g.connectors.len()),
+            };
+            ui.label(RichText::new(mon_hdr).strong());
+            if g.connectors.is_empty() {
+                let no_mon = match lang {
+                    Language::Ru => "Мониторы / DRM-коннекторы не обнаружены (0)",
+                    Language::En => "No monitors / DRM connectors detected (0)",
+                };
+                ui.label(RichText::new(no_mon).small().color(pal.text_muted));
+            } else {
+                egui::Grid::new("gfx_connectors_grid")
+                    .striped(true)
+                    .spacing([12.0, 4.0])
+                    .show(ui, |ui| {
+                        ui.label(RichText::new("Connector").strong().small());
+                        ui.label(RichText::new("RandR").strong().small());
+                        ui.label(RichText::new("Status").strong().small());
+                        ui.label(RichText::new("Enabled").strong().small());
+                        ui.label(RichText::new("DPMS").strong().small());
+                        ui.label(RichText::new("Preferred").strong().small());
+                        ui.label(RichText::new("EDID").strong().small());
+                        ui.end_row();
+                        for c in &g.connectors {
+                            let alias = c.randr_alias();
+                            if !sys_ui.matches_text(&c.name)
+                                && !sys_ui.matches_text(&alias)
+                                && !sys_ui.matches_text(&c.status)
+                            {
+                                continue;
+                            }
+                            let connected = c.status.eq_ignore_ascii_case("connected");
+                            ui.label(RichText::new(&c.name).monospace().small());
+                            ui.label(
+                                RichText::new(alias)
+                                    .monospace()
+                                    .small()
+                                    .color(pal.text_muted),
+                            );
+                            ui.label(
+                                RichText::new(&c.status)
+                                    .small()
+                                    .strong()
+                                    .color(if connected { pal.ok } else { pal.text_muted }),
+                            );
+                            ui.label(RichText::new(c.enabled.as_deref().unwrap_or("—")).small());
+                            ui.label(RichText::new(c.dpms.as_deref().unwrap_or("—")).small());
+                            ui.label(
+                                RichText::new(c.preferred_mode.as_deref().unwrap_or("—"))
+                                    .monospace()
+                                    .small(),
+                            );
+                            let edid = c
+                                .edid_bytes
+                                .map_or_else(|| "—".to_owned(), |b| format!("{b} B"));
+                            ui.label(RichText::new(edid).monospace().small());
+                            ui.end_row();
+                        }
+                    });
+            }
+
+            ui.add_space(6.0);
+            let dri_hdr = match lang {
+                Language::Ru => format!("Устройства /dev/dri ({})", g.dri_nodes.len()),
+                Language::En => format!("/dev/dri Nodes ({})", g.dri_nodes.len()),
+            };
+            ui.label(RichText::new(dri_hdr).strong());
+            if g.dri_nodes.is_empty() {
+                ui.label(RichText::new("—").small().color(pal.text_muted));
+            } else {
+                ui.horizontal_wrapped(|ui| {
+                    for (node, ok) in &g.dri_nodes {
+                        let col = if *ok { pal.ok } else { pal.orphaned };
+                        ui.label(RichText::new(node).monospace().small().color(col));
+                    }
+                });
+            }
+
+            if !g.framebuffers.is_empty() {
+                ui.add_space(6.0);
+                ui.label(RichText::new(format!("Framebuffer ({})", g.framebuffers.len())).strong());
+                egui::Grid::new("gfx_fb_grid")
+                    .striped(true)
+                    .spacing([12.0, 4.0])
+                    .show(ui, |ui| {
+                        ui.label(RichText::new("Device").strong().small());
+                        ui.label(RichText::new("Driver").strong().small());
+                        ui.label(RichText::new("Virtual Size").strong().small());
+                        ui.label(RichText::new("BPP").strong().small());
+                        ui.end_row();
+                        for fb in &g.framebuffers {
+                            ui.label(RichText::new(&fb.name).monospace().small());
+                            ui.label(
+                                RichText::new(fb.driver_name.as_deref().unwrap_or("—")).small(),
+                            );
+                            ui.label(
+                                RichText::new(fb.virtual_size.as_deref().unwrap_or("—"))
+                                    .monospace()
+                                    .small(),
+                            );
+                            ui.label(
+                                RichText::new(fb.bits_per_pixel.as_deref().unwrap_or("—"))
+                                    .monospace()
+                                    .small(),
+                            );
+                            ui.end_row();
+                        }
+                    });
+            }
+        }
+        InfoCategory::FontsAndLibraries => {
+            let g = &profile.graphics;
+            let fonts_hdr = match lang {
+                Language::Ru => format!(
+                    "Кириллические шрифты ({}) · каталогов: {}",
+                    g.cyrillic_font_matches.len(),
+                    g.font_dirs.len()
+                ),
+                Language::En => format!(
+                    "Cyrillic Fonts ({}) · dirs: {}",
+                    g.cyrillic_font_matches.len(),
+                    g.font_dirs.len()
+                ),
+            };
+            ui.label(RichText::new(fonts_hdr).strong());
+            if !g.cyrillic_font_matches.is_empty() {
+                ui.horizontal_wrapped(|ui| {
+                    for f in g.cyrillic_font_matches.iter().take(8) {
+                        ui.label(RichText::new(f).monospace().small().color(pal.text_muted));
+                    }
+                });
+            }
+
+            ui.add_space(6.0);
+            let libs_hdr = match lang {
+                Language::Ru => format!(
+                    "Библиотеки рендера GUI / dlopen ({})",
+                    g.gui_libraries.len()
+                ),
+                Language::En => {
+                    format!("GUI Runtime / dlopen Libraries ({})", g.gui_libraries.len())
+                }
+            };
+            ui.label(RichText::new(libs_hdr).strong());
+            egui::Grid::new("gui_libs_grid")
+                .striped(true)
+                .spacing([12.0, 4.0])
+                .show(ui, |ui| {
+                    ui.label(RichText::new("Library").strong().small());
+                    ui.label(
+                        RichText::new(if lang == Language::Ru {
+                            "Статус / Путь"
+                        } else {
+                            "Status / Path"
+                        })
+                        .strong()
+                        .small(),
+                    );
+                    ui.label(
+                        RichText::new(if lang == Language::Ru {
+                            "Назначение"
+                        } else {
+                            "Purpose"
+                        })
+                        .strong()
+                        .small(),
+                    );
+                    ui.end_row();
+                    for lib in &g.gui_libraries {
+                        if !sys_ui.matches_text(lib.name)
+                            && !lib
+                                .found_path
+                                .as_deref()
+                                .is_some_and(|p| sys_ui.matches_text(p))
+                            && !sys_ui.matches_text(lib.purpose(lang))
+                        {
+                            continue;
+                        }
+                        ui.label(RichText::new(lib.name).monospace().small());
+                        match lib.found_path {
+                            Some(ref path) => {
+                                ui.label(RichText::new(path).monospace().small().color(pal.ok));
+                            }
+                            None => {
+                                ui.label(
+                                    RichText::new(if lang == Language::Ru {
+                                        "не найдена"
+                                    } else {
+                                        "missing"
+                                    })
+                                    .small()
+                                    .color(pal.text_muted),
+                                );
+                            }
+                        }
+                        ui.label(
+                            RichText::new(lib.purpose(lang))
+                                .small()
+                                .color(pal.text_muted),
+                        );
+                        ui.end_row();
+                    }
+                });
+        }
+    }
+}
+
+fn draw_kv_grid(
+    ui: &mut Ui,
+    id_salt: &str,
+    rows: &[(&str, Option<&str>)],
+    sys_ui: &SystemDisplayUiState,
+    pal: Palette,
+    actions: &mut ViewActions,
+) {
+    egui::Grid::new(id_salt)
+        .striped(true)
+        .num_columns(3)
+        .spacing([14.0, 4.0])
+        .show(ui, |ui| {
+            for (label, value_opt) in rows {
+                let value = value_opt.unwrap_or("—");
+                if !sys_ui.matches_text(label) && !sys_ui.matches_text(value) {
+                    continue;
+                }
+                ui.label(RichText::new(*label).small().color(pal.text_muted));
+                ui.label(RichText::new(value).monospace().small());
+                if value_opt.is_some() {
+                    if ui.small_button("Copy").clicked() {
+                        actions.copy_text = Some(value.to_owned());
+                    }
+                } else {
+                    ui.label("");
+                }
+                ui.end_row();
+            }
+        });
+}
+
+fn draw_data_sources_section(
+    ui: &mut Ui,
+    profile: &SystemDisplayProfile,
+    sys_ui: &mut SystemDisplayUiState,
+    lang: Language,
+    pal: Palette,
+    actions: &mut ViewActions,
+) {
+    let filtered = sys_ui.filter_sources(profile, lang);
+    let total = profile.sources.len();
+
+    Frame::new()
+        .fill(pal.bg_card)
+        .stroke(Stroke::new(1.0_f32, pal.border))
+        .corner_radius(CornerRadius::same(6))
+        .inner_margin(egui::Margin::same(10))
+        .show(ui, |ui| {
+            let hdr = match lang {
+                Language::Ru => format!(
+                    "Файлы, директории и источники данных  ({} / {})",
+                    filtered.len(),
+                    total
+                ),
+                Language::En => format!(
+                    "Files, Dirs & Data Sources  ({} / {})",
+                    filtered.len(),
+                    total
+                ),
+            };
+            ui.label(RichText::new(hdr).strong().size(14.0));
+            ui.add_space(4.0);
+
+            ui.horizontal_wrapped(|ui| {
+                for filter in SourceStatusFilter::ALL {
+                    let selected = sys_ui.status_filter == filter;
+                    if ui.selectable_label(selected, filter.label(lang)).clicked() {
+                        sys_ui.status_filter = filter;
+                    }
+                }
+
+                if let Some(active_cat) = sys_ui.category_filter {
+                    ui.separator();
+                    let chip_lbl = format!("{} ×", active_cat.title(lang));
+                    if ui
+                        .small_button(RichText::new(chip_lbl).color(pal.accent))
+                        .clicked()
+                    {
+                        sys_ui.category_filter = None;
+                    }
+                }
+            });
+
+            ui.add_space(6.0);
+
+            ScrollArea::horizontal()
+                .id_salt("sys_sources_hscroll")
+                .show(ui, |ui| {
+                    egui::Grid::new("sys_sources_grid")
+                        .striped(true)
+                        .spacing([10.0, 4.0])
+                        .show(ui, |ui| {
+                            ui.label(
+                                RichText::new(if lang == Language::Ru {
+                                    "Категория"
+                                } else {
+                                    "Category"
+                                })
+                                .strong()
+                                .small(),
+                            );
+                            ui.label(
+                                RichText::new(if lang == Language::Ru {
+                                    "Тип"
+                                } else {
+                                    "Type"
+                                })
+                                .strong()
+                                .small(),
+                            );
+                            ui.label(
+                                RichText::new(if lang == Language::Ru {
+                                    "Путь / Ключ"
+                                } else {
+                                    "Path / Key"
+                                })
+                                .strong()
+                                .small(),
+                            );
+                            ui.label(
+                                RichText::new(if lang == Language::Ru {
+                                    "Статус"
+                                } else {
+                                    "Status"
+                                })
+                                .strong()
+                                .small(),
+                            );
+                            ui.label(
+                                RichText::new(if lang == Language::Ru {
+                                    "Назначение"
+                                } else {
+                                    "What it explains"
+                                })
+                                .strong()
+                                .small(),
+                            );
+                            ui.label(
+                                RichText::new(if lang == Language::Ru {
+                                    "Результат"
+                                } else {
+                                    "Parsed Summary"
+                                })
+                                .strong()
+                                .small(),
+                            );
+                            ui.label(RichText::new("µs").strong().small());
+                            ui.label("");
+                            ui.end_row();
+
+                            for src in &filtered {
+                                ui.label(
+                                    RichText::new(src.category.title(lang))
+                                        .small()
+                                        .color(pal.text_muted),
+                                );
+                                ui.label(RichText::new(src.kind.label(lang)).small());
+                                ui.label(RichText::new(&src.location).monospace().small());
+                                ui.label(
+                                    RichText::new(src.status.label(lang))
+                                        .small()
+                                        .strong()
+                                        .color(source_status_color(src.status, pal)),
+                                );
+                                ui.label(RichText::new(src.purpose(lang)).small());
+                                ui.label(RichText::new(&src.summary).monospace().small());
+                                ui.label(
+                                    RichText::new(src.duration_us.to_string())
+                                        .monospace()
+                                        .small(),
+                                );
+                                if ui.small_button("Copy").clicked() {
+                                    actions.copy_text = Some(src.location.clone());
+                                }
+                                ui.end_row();
+                            }
+                        });
+                });
+        });
+}
+
+fn draw_system_debug_diagnostics(
+    ui: &mut Ui,
+    profile: &SystemDisplayProfile,
+    lang: Language,
+    pal: Palette,
+    actions: &mut ViewActions,
+    toggle_debug_drawer: &mut bool,
+) {
+    let summary = profile.sources_summary();
+    let title = match lang {
+        Language::Ru => "Debug & Diagnostics (статистика проб и предупреждения)",
+        Language::En => "Debug & Diagnostics (probe stats & warnings)",
+    };
+
+    Frame::new()
+        .fill(pal.bg_card)
+        .stroke(Stroke::new(1.0_f32, pal.border))
+        .corner_radius(CornerRadius::same(6))
+        .inner_margin(egui::Margin::same(10))
+        .show(ui, |ui| {
+            ui.horizontal_wrapped(|ui| {
+                ui.label(RichText::new(title).strong());
+                ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+                    let drawer_lbl = t(lang, TextKey::DebugPanelTitle);
+                    if ui.small_button(drawer_lbl).clicked() {
+                        *toggle_debug_drawer = true;
+                    }
+                });
+            });
+            ui.add_space(4.0);
+            ui.horizontal_wrapped(|ui| {
+                draw_kpi_chip(
+                    ui,
+                    pal,
+                    "Total",
+                    &summary.total.to_string(),
+                    pal.text_primary,
+                );
+                draw_kpi_chip(
+                    ui,
+                    pal,
+                    "Read/Found",
+                    &summary.read_or_found.to_string(),
+                    pal.ok,
+                );
+                draw_kpi_chip(
+                    ui,
+                    pal,
+                    "Missing/Unset",
+                    &summary.missing_or_unset.to_string(),
+                    pal.text_muted,
+                );
+                draw_kpi_chip(
+                    ui,
+                    pal,
+                    "Denied",
+                    &summary.permission_denied.to_string(),
+                    if summary.permission_denied > 0 {
+                        pal.growing
+                    } else {
+                        pal.text_muted
+                    },
+                );
+                draw_kpi_chip(
+                    ui,
+                    pal,
+                    "Errors",
+                    &summary.errors.to_string(),
+                    if summary.errors > 0 {
+                        pal.orphaned
+                    } else {
+                        pal.text_muted
+                    },
+                );
+            });
+
+            let slowest = SystemDisplayUiState::slowest_sources(profile, 5);
+            if !slowest.is_empty() {
+                ui.add_space(6.0);
+                let slow_lbl = match lang {
+                    Language::Ru => "Самые медленные пробы (TOP-5):",
+                    Language::En => "Slowest probes (TOP-5):",
+                };
+                ui.label(RichText::new(slow_lbl).small().strong());
+                for s in slowest {
+                    ui.horizontal_wrapped(|ui| {
+                        ui.label(
+                            RichText::new(format!("{:>6} µs", s.duration_us))
+                                .monospace()
+                                .small()
+                                .color(pal.accent),
+                        );
+                        ui.label(RichText::new(&s.location).monospace().small());
+                        if ui.small_button("Copy").clicked() {
+                            actions.copy_text = Some(s.location.clone());
+                        }
+                    });
+                }
+            }
+
+            if !profile.warnings.is_empty() {
+                ui.add_space(6.0);
+                let warn_lbl = match lang {
+                    Language::Ru => format!("Предупреждения ({}):", profile.warnings.len()),
+                    Language::En => format!("Warnings ({}):", profile.warnings.len()),
+                };
+                ui.label(RichText::new(warn_lbl).small().strong().color(pal.growing));
+                for w in &profile.warnings {
+                    ui.label(RichText::new(format!("• {w}")).small().color(pal.growing));
+                }
+            }
+        });
+}
+
+fn source_status_color(status: SourceAccessStatus, pal: Palette) -> Color32 {
+    match status {
+        SourceAccessStatus::Read | SourceAccessStatus::Found => pal.ok,
+        SourceAccessStatus::PermissionDenied => pal.growing,
+        SourceAccessStatus::Error => pal.orphaned,
+        SourceAccessStatus::Missing | SourceAccessStatus::Unset | SourceAccessStatus::Empty => {
+            pal.text_muted
+        }
+    }
 }
 
 /// Renders the live in-memory `DebugLogBuffer` drawer.

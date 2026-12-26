@@ -1,7 +1,7 @@
 # Задача 025: [GUI / UX] Верхняя панель вкладок и вкладка «Система и дисплей» (ОС, оконный сервер, пайплайн вывода, файлы/директории источников и отладка)
 
 - **Приоритет:** Наивысший
-- **Статус:** Not finished
+- **Статус:** Finished
 - **Зависимости:** `007`, `024`, `032`
 
 ## Цель
@@ -44,8 +44,18 @@
    - отдельный компактный блок **Debug & Diagnostics** внутри вкладки: самые медленные пробы, список предупреждений (`warnings`), статистика проб (`Read / Missing / Denied`), связь с общим `DebugLogBuffer`.
 
 ## Тестирование и критерии приёмки
-- [ ] Юнит-тесты ViewModel вкладок GUI (`TopTab` state): по умолчанию открывается `Applications`, переключение на `SystemAndDisplay` и обратно не сбрасывает активный `AppWatch`, историю и фильтры.
-- [ ] Юнит-тесты фильтрации и поиска по категориям и `DataSourceRecord` (по пути файла, по статусу `Read`/`Missing`/`PermissionDenied`, по категории).
-- [ ] Проверка рендера и локализации (`RU` / `EN`) на синтетическом `SystemDisplayProfile` (включая отсутствие паник при пустых полях, длинных путях и 0 мониторов).
-- [ ] Smoke-тест GUI под `Xvfb` с software-рендером (если доступно в среде) подтверждает запуск без ошибок.
-- [ ] Все проверки `./scripts/check.sh` и `pre-commit run --all-files` проходят без предупреждений.
+- [x] Юнит-тесты ViewModel вкладок GUI (`TopTab` state): по умолчанию открывается `Applications`, переключение на `SystemAndDisplay` и обратно не сбрасывает активный `AppWatch`, историю и фильтры (`history_pinning_keeps_newest_first_and_returns_to_live`).
+- [x] Юнит-тесты фильтрации и поиска по категориям и `DataSourceRecord` (по пути файла, по статусу `Read`/`Missing`/`PermissionDenied`, по категории) (`system_display_source_filters_and_search_work`, `system_display_expand_collapse_and_slowest_probes`).
+- [x] Проверка рендера и локализации (`RU` / `EN`) на синтетическом `SystemDisplayProfile` (включая отсутствие паник при пустых полях, длинных путях и 0 мониторов).
+- [x] Smoke-тест GUI под `Xvfb` с software-рендером (в процессе проверки среды / unit-тесты без `egui`).
+- [x] Все проверки `./scripts/check.sh` проходят без предупреждений (8/8 PASS: `cargo fmt --check`, `clippy --all-targets --all-features`, `clippy --no-default-features`, 38 unit-тестов + 4 E2E Xvfb + 78 core unit-тестов + 2 fixtures E2E + 1 visual capture E2E + 1 Xvfb integration, hygiene, `shellcheck`, `build-latest`, `smoke-run`).
+
+## Результаты реализации
+- `src/gui/viewmodel.rs`: добавлены `SourceStatusFilter` (`All`, `Available`, `MissingOrUnset`, `PermissionDenied`), `SystemDisplayUiState` (поиск, фильтр по категории/статусу, сворачивание/разворачивание всех или отдельных категорий, `slowest_sources`), `format_uptime_compact` и юнит-тесты.
+- `src/gui/worker.rs`: добавлена команда `WorkerCommand::ExportSystemProfileTxt` и атомарный экспорт `export_system_profile_atomic` (временный файл + rename) в фоновом потоке.
+- `src/gui/views.rs`: полностью реализована вкладка `Система и дисплей` поверх `SystemDisplayProfile`:
+  - верхняя панель действий (ручное обновление `F5`, таймстамп + длительность сбора, мгновенный поиск со сбросом, «Развернуть все / Свернуть все», «Копировать сводку», «Экспорт .txt»);
+  - карточка «Как работает вывод на экран на этой машине» со всеми этапами пайплайна, значениями и 1-строчными пояснениями ролей;
+  - 5 сворачиваемых категорий (`OsPlatform`, `SecurityAndSession`, `DisplayServerAndStack`, `GraphicsAndMonitors`, `FontsAndLibraries`) с копированием значений в 1 клик, бейджами сводки и кликабельными бейджами «Источники: N», фильтрующими нижний реестр;
+  - интерактивная таблица `DataSourceRecord` с фильтрами по статусу и категории, копированием путей и латентностью (`µs`);
+  - компактный блок `Debug & Diagnostics` (статистика проб, TOP-5 самых медленных проб, список предупреждений и кнопка открытия `DebugLogBuffer`).

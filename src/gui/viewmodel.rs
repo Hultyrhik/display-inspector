@@ -8,8 +8,8 @@ use std::path::PathBuf;
 use std::time::Instant;
 
 use display_inspector_core::{
-    AppListSortKey, ErrorReport, HistoryBuffer, Language, ResourceKind, ResourceTypeId,
-    SystemDisplayProfile, TickRecord,
+    AppListSortKey, DataSourceRecord, ErrorReport, HistoryBuffer, InfoCategory, Language,
+    ResourceKind, ResourceTypeId, SourceAccessStatus, SystemDisplayProfile, TickRecord,
 };
 
 use super::fonts::{clamp_zoom, step_zoom};
@@ -29,6 +29,205 @@ pub enum AppWatchSubTab {
     #[default]
     Overview,
     VisualElements,
+}
+
+/// Status filter chips for the interactive Data Sources provenance table in Tab 2.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub enum SourceStatusFilter {
+    #[default]
+    All,
+    Available,
+    MissingOrUnset,
+    PermissionDenied,
+}
+
+impl SourceStatusFilter {
+    /// Ordered list of all status filters for UI rendering.
+    pub const ALL: [Self; 4] = [
+        Self::All,
+        Self::Available,
+        Self::MissingOrUnset,
+        Self::PermissionDenied,
+    ];
+
+    /// Localized chip label.
+    #[must_use]
+    pub const fn label(self, lang: Language) -> &'static str {
+        match (lang, self) {
+            (Language::En, Self::All) => "All",
+            (Language::Ru, Self::All) => "Все",
+            (Language::En, Self::Available) => "Read / Found",
+            (Language::Ru, Self::Available) => "Прочитано / Найдено",
+            (Language::En, Self::MissingOrUnset) => "Missing / Unset",
+            (Language::Ru, Self::MissingOrUnset) => "Отсутствует",
+            (Language::En, Self::PermissionDenied) => "Denied",
+            (Language::Ru, Self::PermissionDenied) => "Нет прав",
+        }
+    }
+
+    /// Returns `true` when `status` matches this filter.
+    #[must_use]
+    pub const fn matches(self, status: SourceAccessStatus) -> bool {
+        match self {
+            Self::All => true,
+            Self::Available => {
+                matches!(status, SourceAccessStatus::Read | SourceAccessStatus::Found)
+            }
+            Self::MissingOrUnset => matches!(
+                status,
+                SourceAccessStatus::Missing | SourceAccessStatus::Unset | SourceAccessStatus::Empty
+            ),
+            Self::PermissionDenied => matches!(status, SourceAccessStatus::PermissionDenied),
+        }
+    }
+}
+
+/// Pure UI state for Tab 2 ("System & Display").
+#[derive(Debug, Clone)]
+pub struct SystemDisplayUiState {
+    pub search_query: String,
+    pub category_filter: Option<InfoCategory>,
+    pub status_filter: SourceStatusFilter,
+    pub expanded_categories: BTreeSet<InfoCategory>,
+}
+
+impl Default for SystemDisplayUiState {
+    fn default() -> Self {
+        let mut expanded_categories = BTreeSet::new();
+        for cat in InfoCategory::ALL {
+            expanded_categories.insert(cat);
+        }
+        Self {
+            search_query: String::new(),
+            category_filter: None,
+            status_filter: SourceStatusFilter::All,
+            expanded_categories,
+        }
+    }
+}
+
+impl SystemDisplayUiState {
+    /// Expands all category sections.
+    pub fn expand_all(&mut self) {
+        for cat in InfoCategory::ALL {
+            self.expanded_categories.insert(cat);
+        }
+    }
+
+    /// Collapses all category sections.
+    pub fn collapse_all(&mut self) {
+        self.expanded_categories.clear();
+    }
+
+    /// Returns `true` if `cat` is currently expanded.
+    #[must_use]
+    pub fn is_expanded(&self, cat: InfoCategory) -> bool {
+        self.expanded_categories.contains(&cat)
+    }
+
+    /// Toggles the expanded state of `cat`.
+    pub fn toggle_category(&mut self, cat: InfoCategory) {
+        if !self.expanded_categories.remove(&cat) {
+            self.expanded_categories.insert(cat);
+        }
+    }
+
+    /// Filters the bottom Data Sources table to `cat` (clicking again clears the filter).
+    pub fn toggle_category_source_filter(&mut self, cat: InfoCategory) {
+        if self.category_filter == Some(cat) {
+            self.category_filter = None;
+        } else {
+            self.category_filter = Some(cat);
+        }
+    }
+
+    /// Clears search query, status filter, and category filter.
+    pub fn clear_filters(&mut self) {
+        self.search_query.clear();
+        self.category_filter = None;
+        self.status_filter = SourceStatusFilter::All;
+    }
+
+    /// Returns `true` when any filter or search query is active.
+    #[must_use]
+    pub fn has_active_filters(&self) -> bool {
+        !self.search_query.trim().is_empty()
+            || self.category_filter.is_some()
+            || self.status_filter != SourceStatusFilter::All
+    }
+
+    /// Case-insensitive substring check against the active search query.
+    #[must_use]
+    pub fn matches_text(&self, text: &str) -> bool {
+        let q = self.search_query.trim().to_lowercase();
+        if q.is_empty() {
+            return true;
+        }
+        text.to_lowercase().contains(&q)
+    }
+
+    /// Filters `profile.sources` by category, status chip, and search query.
+    #[must_use]
+    pub fn filter_sources<'a>(
+        &self,
+        profile: &'a SystemDisplayProfile,
+        lang: Language,
+    ) -> Vec<&'a DataSourceRecord> {
+        let q = self.search_query.trim().to_lowercase();
+        profile
+            .sources
+            .iter()
+            .filter(|src| {
+                if let Some(cat) = self.category_filter {
+                    if src.category != cat {
+                        return false;
+                    }
+                }
+                if !self.status_filter.matches(src.status) {
+                    return false;
+                }
+                if q.is_empty() {
+                    return true;
+                }
+                src.location.to_lowercase().contains(&q)
+                    || src.summary.to_lowercase().contains(&q)
+                    || src.purpose(lang).to_lowercase().contains(&q)
+                    || src.category.title(lang).to_lowercase().contains(&q)
+                    || src.kind.label(lang).to_lowercase().contains(&q)
+                    || src.status.label(lang).to_lowercase().contains(&q)
+            })
+            .collect()
+    }
+
+    /// Returns up to `limit` slowest data source probes ordered descending by `duration_us`.
+    #[must_use]
+    pub fn slowest_sources(profile: &SystemDisplayProfile, limit: usize) -> Vec<&DataSourceRecord> {
+        if limit == 0 {
+            return Vec::new();
+        }
+        let mut refs: Vec<&DataSourceRecord> = profile.sources.iter().collect();
+        refs.sort_by_key(|a| std::cmp::Reverse(a.duration_us));
+        refs.truncate(limit);
+        refs
+    }
+}
+
+/// Formats uptime seconds concisely (e.g. `2d 4h 15m` / `45s`).
+#[must_use]
+pub fn format_uptime_compact(seconds: u64) -> String {
+    let days = seconds / 86_400;
+    let hours = (seconds % 86_400) / 3_600;
+    let mins = (seconds % 3_600) / 60;
+    let secs = seconds % 60;
+    if days > 0 {
+        format!("{days}d {hours}h {mins}m")
+    } else if hours > 0 {
+        format!("{hours}h {mins}m")
+    } else if mins > 0 {
+        format!("{mins}m {secs}s")
+    } else {
+        format!("{secs}s")
+    }
 }
 
 /// Built-in and per-resource chart series identifiers.
@@ -176,6 +375,7 @@ pub struct GuiViewModel {
     pub selected_history_index: Option<usize>,
     pub enabled_series: BTreeSet<ChartSeriesKey>,
     pub system_profile: Option<SystemDisplayProfile>,
+    pub sys_display: SystemDisplayUiState,
     pub last_error: Option<ErrorReport>,
     pub toast: Option<ToastNotification>,
     pub worker_busy: bool,
@@ -206,6 +406,7 @@ impl GuiViewModel {
             selected_history_index: None,
             enabled_series,
             system_profile: None,
+            sys_display: SystemDisplayUiState::default(),
             last_error: None,
             toast: None,
             worker_busy: false,
@@ -554,5 +755,147 @@ mod tests {
         assert_eq!(report.deleted_count, 1);
         vm.remap_selection_after_purge(&history, prev_seq);
         assert_eq!(vm.selected_history_index, Some(1));
+    }
+
+    fn make_synthetic_profile() -> SystemDisplayProfile {
+        use display_inspector_core::{
+            DataSourceKind, DisplayPipelineSummary, DisplayStackInfo, GraphicsOutputsInfo,
+            OsPlatformInfo, PipelineStage, PrimaryDisplayMethod, SecurityContextInfo,
+        };
+
+        let long_path = format!("/run/user/1000/{}/socket", "a".repeat(220));
+        SystemDisplayProfile {
+            collected_at: "2026-12-26 12:00:00".to_owned(),
+            total_duration_ms: 17,
+            pipeline: DisplayPipelineSummary {
+                primary_method: PrimaryDisplayMethod::HeadlessNoDisplay,
+                headline_en: "Headless synthetic profile with 0 monitors.".to_owned(),
+                headline_ru: "Headless синтетический профиль с 0 мониторов.".to_owned(),
+                stages: vec![PipelineStage {
+                    stage_en: "OS",
+                    stage_ru: "ОС",
+                    value: "Linux".to_owned(),
+                    explanation_en: "Kernel provides /proc and DRM interfaces.".to_owned(),
+                    explanation_ru: "Ядро предоставляет интерфейсы /proc и DRM.".to_owned(),
+                }],
+            },
+            os: OsPlatformInfo {
+                arch: "x86_64",
+                ..OsPlatformInfo::default()
+            },
+            security: SecurityContextInfo::default(),
+            display_stack: DisplayStackInfo::default(),
+            graphics: GraphicsOutputsInfo::default(),
+            sources: vec![
+                DataSourceRecord {
+                    category: InfoCategory::OsPlatform,
+                    kind: DataSourceKind::File,
+                    location: "/etc/os-release".to_owned(),
+                    status: SourceAccessStatus::Read,
+                    purpose_en: "Distro identity",
+                    purpose_ru: "Идентификация дистрибутива",
+                    summary: "Ubuntu 24.04".to_owned(),
+                    duration_us: 120,
+                },
+                DataSourceRecord {
+                    category: InfoCategory::DisplayServerAndStack,
+                    kind: DataSourceKind::Socket,
+                    location: long_path,
+                    status: SourceAccessStatus::Missing,
+                    purpose_en: "Wayland compositor socket",
+                    purpose_ru: "Сокет композитора Wayland",
+                    summary: "not found".to_owned(),
+                    duration_us: 45,
+                },
+                DataSourceRecord {
+                    category: InfoCategory::SecurityAndSession,
+                    kind: DataSourceKind::ProcFs,
+                    location: "/proc/self/attr/parsec".to_owned(),
+                    status: SourceAccessStatus::PermissionDenied,
+                    purpose_en: "PARSEC label",
+                    purpose_ru: "Метка PARSEC",
+                    summary: "permission denied".to_owned(),
+                    duration_us: 900,
+                },
+                DataSourceRecord {
+                    category: InfoCategory::DisplayServerAndStack,
+                    kind: DataSourceKind::EnvVar,
+                    location: "WAYLAND_DISPLAY".to_owned(),
+                    status: SourceAccessStatus::Unset,
+                    purpose_en: "Wayland socket name",
+                    purpose_ru: "Имя сокета Wayland",
+                    summary: "unset".to_owned(),
+                    duration_us: 5,
+                },
+            ],
+            warnings: vec!["0 monitors detected".to_owned()],
+        }
+    }
+
+    #[test]
+    fn system_display_source_filters_and_search_work() {
+        let profile = make_synthetic_profile();
+        let mut ui = SystemDisplayUiState::default();
+
+        assert_eq!(ui.filter_sources(&profile, Language::En).len(), 4);
+
+        ui.status_filter = SourceStatusFilter::Available;
+        let avail = ui.filter_sources(&profile, Language::En);
+        assert_eq!(avail.len(), 1);
+        assert_eq!(avail[0].location, "/etc/os-release");
+
+        ui.status_filter = SourceStatusFilter::MissingOrUnset;
+        assert_eq!(ui.filter_sources(&profile, Language::Ru).len(), 2);
+
+        ui.status_filter = SourceStatusFilter::PermissionDenied;
+        let denied = ui.filter_sources(&profile, Language::En);
+        assert_eq!(denied.len(), 1);
+        assert_eq!(denied[0].location, "/proc/self/attr/parsec");
+
+        ui.clear_filters();
+        ui.toggle_category_source_filter(InfoCategory::DisplayServerAndStack);
+        assert_eq!(ui.filter_sources(&profile, Language::En).len(), 2);
+
+        ui.search_query = "wayland_display".to_owned();
+        let hits = ui.filter_sources(&profile, Language::En);
+        assert_eq!(hits.len(), 1);
+        assert_eq!(hits[0].location, "WAYLAND_DISPLAY");
+
+        // Clicking same category badge again clears category filter.
+        ui.toggle_category_source_filter(InfoCategory::DisplayServerAndStack);
+        assert_eq!(ui.category_filter, None);
+    }
+
+    #[test]
+    fn system_display_expand_collapse_and_slowest_probes() {
+        let profile = make_synthetic_profile();
+        let mut ui = SystemDisplayUiState::default();
+
+        for cat in InfoCategory::ALL {
+            assert!(ui.is_expanded(cat));
+        }
+        ui.collapse_all();
+        for cat in InfoCategory::ALL {
+            assert!(!ui.is_expanded(cat));
+        }
+        ui.toggle_category(InfoCategory::GraphicsAndMonitors);
+        assert!(ui.is_expanded(InfoCategory::GraphicsAndMonitors));
+        ui.expand_all();
+        for cat in InfoCategory::ALL {
+            assert!(ui.is_expanded(cat));
+        }
+
+        let slowest = SystemDisplayUiState::slowest_sources(&profile, 2);
+        assert_eq!(slowest.len(), 2);
+        assert_eq!(slowest[0].duration_us, 900);
+        assert_eq!(slowest[1].duration_us, 120);
+
+        // Smoke-check formatting with 0 monitors, empty fields, and very long path in RU/EN.
+        assert_eq!(profile.connected_monitor_count(), 0);
+        assert!(!profile.format_human(Language::Ru, true).is_empty());
+        assert!(!profile.format_human(Language::En, true).is_empty());
+        assert_eq!(format_uptime_compact(45), "45s");
+        assert_eq!(format_uptime_compact(3_665), "1h 1m");
+        assert_eq!(format_uptime_compact(90_061), "1d 1h 1m");
     }
 }
