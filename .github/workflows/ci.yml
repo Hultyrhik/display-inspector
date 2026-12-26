@@ -164,9 +164,15 @@ jobs:
           dpkg -i "$DEB"
           display-inspector --version
           HELP_OUT="$(display-inspector --help)"
-          printf '%s\n' "$HELP_OUT" | head -n 20
+          printf '%s\n' "$HELP_OUT" | sed -n '1,20p'
           test -f /usr/share/applications/display-inspector.desktop
           test -f /usr/share/icons/hicolor/scalable/apps/display-inspector.svg
-          test -f /usr/share/man/man1/display-inspector.1.gz
           test -f /usr/share/bash-completion/completions/display-inspector
+          if grep -qs '^path-exclude=/usr/share/man/\*' /etc/dpkg/dpkg.cfg.d/*; then
+            echo "Skipping installed manpage check (excluded by container dpkg.cfg.d); verifying inside .deb"
+            DEB_CONTENTS="$(dpkg-deb -c "$DEB")"
+            grep -qF 'usr/share/man/man1/display-inspector.1.gz' <<< "$DEB_CONTENTS"
+          else
+            test -f /usr/share/man/man1/display-inspector.1.gz
+          fi
           dpkg -s display-inspector | grep -E '^(Package|Version|Status|Architecture):'
