@@ -129,6 +129,15 @@ impl DiscoveredServerKind {
             Self::Unknown => "Unknown",
         }
     }
+
+    /// Returns a user-friendly badge that avoids showing `Unknown` for known X11 endpoints.
+    #[must_use]
+    pub const fn display_badge(self, is_x11: bool) -> &'static str {
+        match self {
+            Self::Unknown if is_x11 => "X11",
+            other => other.short_badge(),
+        }
+    }
 }
 
 impl fmt::Display for DiscoveredServerKind {
@@ -276,6 +285,16 @@ impl DiscoveredDisplay {
             self.transport,
             DisplayTransport::UnixSocket | DisplayTransport::AbstractUnix
         )
+    }
+
+    /// Returns `true` when this display appears directly selectable and active for X11 inspection.
+    #[must_use]
+    pub const fn is_working_candidate(&self) -> bool {
+        self.is_x11()
+            && matches!(
+                self.availability,
+                DisplayAvailability::Available | DisplayAvailability::SshForwarded
+            )
     }
 }
 
@@ -1031,8 +1050,31 @@ fn scan_live_x_servers() -> BTreeMap<u32, String> {
         }
         if let Ok(comm) = fs::read_to_string(format!("/proc/{pid}/comm")) {
             let trimmed = comm.trim().to_owned();
-            if !trimmed.is_empty() {
+            if !trimmed.is_empty() && !trimmed.eq_ignore_ascii_case("x") {
                 map.insert(num, trimmed);
+                continue;
+            }
+        }
+        // Fallback: inspect `/proc/<pid>/cmdline` (argv[0]) or `/proc/<pid>/exe` symlink target
+        // when `comm` is generic (`X`) or unreadable/wrapped (e.g., `Xorg.wrap`).
+        if let Ok(raw_cmd) = fs::read(format!("/proc/{pid}/cmdline")) {
+            if let Some(argv0) = raw_cmd.split(|&b| b == 0).next() {
+                let s = String::from_utf8_lossy(argv0);
+                if let Some(base) = Path::new(s.as_ref()).file_name().and_then(|n| n.to_str()) {
+                    let trimmed = base.trim();
+                    if !trimmed.is_empty() {
+                        map.insert(num, trimmed.to_owned());
+                        continue;
+                    }
+                }
+            }
+        }
+        if let Ok(exe_path) = fs::read_link(format!("/proc/{pid}/exe")) {
+            if let Some(base) = exe_path.file_name().and_then(|n| n.to_str()) {
+                let trimmed = base.trim();
+                if !trimmed.is_empty() {
+                    map.insert(num, trimmed.to_owned());
+                }
             }
         }
     }
@@ -1054,8 +1096,16 @@ fn classify_x11_server(
             DiscoveredServerKind::Xvnc
         } else if lower.contains("xrdp") {
             DiscoveredServerKind::Xrdp
-        } else if lower.contains("xorg") || lower == "x" {
+        } else if lower.contains("xorg") || lower.contains("xfree86") || lower == "x" {
             DiscoveredServerKind::Xorg
+        } else if lower.contains("gnome-shell")
+            || lower.contains("mutter")
+            || lower.contains("kwin")
+            || lower.contains("sway")
+            || lower.contains("hyprland")
+            || lower.contains("weston")
+        {
+            DiscoveredServerKind::XWayland
         } else {
             DiscoveredServerKind::Unknown
         };

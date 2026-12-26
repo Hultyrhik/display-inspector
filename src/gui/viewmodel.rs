@@ -471,6 +471,10 @@ pub struct GuiViewModel {
     pub layout_diag: LayoutDiagnostics,
     pub show_debug_drawer: bool,
     pub show_process_drawer: bool,
+    /// Identifiers of UI blocks currently collapsed by the user (empty = all expanded).
+    pub collapsed_blocks: BTreeSet<String>,
+    /// Displays that explicitly failed to connect in this session.
+    pub failed_displays: BTreeSet<String>,
     pub hide_unchanged: bool,
     pub confirm_purge_unchanged: bool,
     pub scroll_to_history_requested: bool,
@@ -516,6 +520,8 @@ impl GuiViewModel {
             layout_diag: LayoutDiagnostics::default(),
             show_debug_drawer: initial_debug,
             show_process_drawer: false,
+            collapsed_blocks: BTreeSet::new(),
+            failed_displays: BTreeSet::new(),
             hide_unchanged: false,
             confirm_purge_unchanged: false,
             scroll_to_history_requested: false,
@@ -552,6 +558,52 @@ impl GuiViewModel {
     /// Switches top-level tabs without resetting watch mode, history, or filters.
     pub fn switch_tab(&mut self, tab: TopTab) {
         self.active_tab = tab;
+    }
+
+    /// Returns `true` when the named collapsible block is currently expanded.
+    #[must_use]
+    pub fn is_block_expanded(&self, id: &str) -> bool {
+        !self.collapsed_blocks.contains(id)
+    }
+
+    /// Toggles the collapsed/expanded state of a named UI block.
+    pub fn toggle_block(&mut self, id: &str) {
+        if !self.collapsed_blocks.remove(id) {
+            self.collapsed_blocks.insert(id.to_owned());
+        }
+    }
+
+    /// Resolves a clear human-readable server badge for `display`, avoiding `[Unknown]`.
+    #[must_use]
+    pub fn resolve_display_badge(
+        &self,
+        display: &str,
+        connected_server: Option<&display_inspector_core::DisplayServerInfo>,
+    ) -> String {
+        if let Some(srv) = connected_server {
+            if srv.display.as_deref() == Some(display) {
+                let kind_str = srv.kind.as_str();
+                if !kind_str.eq_ignore_ascii_case("unknown") && !kind_str.trim().is_empty() {
+                    return kind_str.to_owned();
+                }
+            }
+        }
+        if let Some(profile) = self.system_profile.as_ref() {
+            if self.active_display_spec.as_deref() == Some(display) {
+                let badge = profile.pipeline.primary_method.badge(self.lang);
+                if !badge.eq_ignore_ascii_case("unknown") && !badge.trim().is_empty() {
+                    return badge.to_owned();
+                }
+            }
+        }
+        if let Some(d) = self
+            .discovered_displays
+            .iter()
+            .find(|d| d.display == display)
+        {
+            return d.server_kind.display_badge(d.is_x11()).to_owned();
+        }
+        "X11".to_owned()
     }
 
     /// Toggles sorting on `key` (flips direction when clicked repeatedly).

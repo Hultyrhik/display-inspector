@@ -293,6 +293,7 @@ impl GuiApp {
                     match result {
                         Ok(count) => {
                             self.vm.active_display_spec = Some(display.clone());
+                            self.vm.failed_displays.remove(&display);
                             self.vm.last_error = None;
                             let msg = match self.vm.lang {
                                 Language::Ru => {
@@ -305,6 +306,7 @@ impl GuiApp {
                             self.vm.set_toast(msg, None, false);
                         }
                         Err(report) => {
+                            self.vm.failed_displays.insert(display.clone());
                             self.vm.last_error = Some(report.clone());
                             self.vm.set_toast(report.summary, None, true);
                         }
@@ -325,6 +327,19 @@ impl GuiApp {
 
             if (mod_ctrl || mod_alt) && i.key_pressed(Key::Num1) {
                 self.vm.switch_tab(TopTab::Applications);
+                let in_watch = self
+                    .worker
+                    .shared()
+                    .lock()
+                    .is_ok_and(|g| matches!(g.mode, SessionMode::AppWatch { .. }));
+                if in_watch {
+                    self.vm.selected_history_index = None;
+                    self.vm.hide_unchanged = false;
+                    self.vm.confirm_purge_unchanged = false;
+                    self.vm.watch_sub_tab = viewmodel::AppWatchSubTab::Overview;
+                    self.vm.visual.reset_for_client();
+                    actions.commands.push(WorkerCommand::ExitWatch);
+                }
             }
             if (mod_ctrl || mod_alt) && i.key_pressed(Key::Num2) {
                 self.vm.switch_tab(TopTab::SystemDisplay);
@@ -407,19 +422,16 @@ impl eframe::App for GuiApp {
         if !native_decorations {
             chrome::handle_window_resize_and_border(ctx, pal, maximized);
             let active_disp = self.vm.active_display_spec.as_deref().unwrap_or(":0");
-            let server_badge = self
-                .vm
-                .system_profile
-                .as_ref()
-                .map(|p| p.pipeline.primary_method.badge(self.vm.lang))
-                .or_else(|| {
-                    self.vm
-                        .discovered_displays
-                        .iter()
-                        .find(|d| d.display == active_disp)
-                        .map(|d| d.server_kind.short_badge())
-                })
-                .unwrap_or("X11");
+            let server_badge = {
+                let connected = self
+                    .worker
+                    .shared()
+                    .lock()
+                    .ok()
+                    .and_then(|g| g.last_server_info.clone());
+                self.vm
+                    .resolve_display_badge(active_disp, connected.as_ref())
+            };
             egui::TopBottomPanel::top("window_title_bar")
                 .exact_height(chrome::TITLE_BAR_HEIGHT_PT)
                 .frame(Frame::NONE)
@@ -429,7 +441,7 @@ impl eframe::App for GuiApp {
                         self.vm.lang,
                         app_version(),
                         active_disp,
-                        server_badge,
+                        &server_badge,
                         maximized,
                         pal,
                     );
