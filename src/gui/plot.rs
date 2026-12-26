@@ -7,11 +7,12 @@
 
 use std::collections::BTreeSet;
 
-use display_inspector_core::{format_local_timestamp, HistoryBuffer};
+use display_inspector_core::{format_local_timestamp, HistoryBuffer, Language};
 use egui::{Align2, Color32, FontId, Pos2, Rect, Sense, Stroke, StrokeKind, Ui, Vec2};
 
 use super::theme::Palette;
 use super::viewmodel::{downsample_minmax, extract_series_points, ChartSeriesKey, PlotPoint};
+use super::visual_vm::tr;
 
 /// Cached downsampled series state avoiding re-computation during mouse hover frames.
 #[derive(Debug, Default)]
@@ -65,6 +66,7 @@ pub fn draw_multi_series_plot(
     enabled: &BTreeSet<ChartSeriesKey>,
     pinned_history_index: Option<usize>,
     baseline_marker: Option<(Option<u64>, u64)>,
+    lang: Language,
     pal: Palette,
     cache: &mut PlotCache,
 ) -> Option<usize> {
@@ -86,9 +88,13 @@ pub fn draw_multi_series_plot(
 
     if history.is_empty() || enabled.is_empty() {
         let msg = if history.is_empty() {
-            "Waiting for samples…"
+            tr(lang, "Waiting for samples…", "Ожидание данных…")
         } else {
-            "Enable at least one series checkbox in the table above to plot"
+            tr(
+                lang,
+                "Enable at least one series checkbox in the table above to plot",
+                "Включите хотя бы один флажок серии в таблице выше для построения графика",
+            )
         };
         painter.text(
             rect.center(),
@@ -238,7 +244,7 @@ pub fn draw_multi_series_plot(
                     (by - 3.0).max(plot_rect.top() + 8.0),
                 ),
                 Align2::LEFT_BOTTOM,
-                format!("Base: {base_total_objects}"),
+                format!("{}: {base_total_objects}", tr(lang, "Base", "База")),
                 FontId::monospace(9.5),
                 base_color,
             );
@@ -344,7 +350,11 @@ pub fn draw_multi_series_plot(
                                 });
                             }
                         }
-                        ui.small("Click to pin this record");
+                        ui.small(tr(
+                            lang,
+                            "Click to pin this record",
+                            "Нажмите, чтобы закрепить этот снимок",
+                        ));
                     },
                 );
 

@@ -122,8 +122,9 @@ pub fn draw_top_tab_bar(
 
     let mut metrics = TopBarMetrics::default();
     let mut left_items: Vec<(&'static str, Rect)> = Vec::with_capacity(2);
-    let mut right_items: Vec<(&'static str, Rect)> = Vec::with_capacity(7);
+    let mut right_items: Vec<(&'static str, Rect)> = Vec::with_capacity(9);
     let mut clicked_tab: Option<TopTab> = None;
+    let mut selected_lang: Option<Language> = None;
     let mut toggle_theme = false;
     let mut zoom_delta: f32 = 0.0;
     let mut do_zoom_reset = false;
@@ -197,6 +198,27 @@ pub fn draw_top_tab_bar(
                     pal.accent,
                 );
                 right_items.push(("status_polling", slot_rect));
+            }
+
+            let lang_en_resp = ui
+                .selectable_label(lang == Language::En, "EN")
+                .on_hover_text(match lang {
+                    Language::Ru => "Switch interface language to English",
+                    Language::En => "English (active)",
+                });
+            right_items.push(("btn_lang_en", lang_en_resp.rect));
+            if lang_en_resp.clicked() && lang != Language::En {
+                selected_lang = Some(Language::En);
+            }
+            let lang_ru_resp = ui
+                .selectable_label(lang == Language::Ru, "RU")
+                .on_hover_text(match lang {
+                    Language::Ru => "Русский язык (активен)",
+                    Language::En => "Переключить язык интерфейса на русский",
+                });
+            right_items.push(("btn_lang_ru", lang_ru_resp.rect));
+            if lang_ru_resp.clicked() && lang != Language::Ru {
+                selected_lang = Some(Language::Ru);
             }
 
             let (theme_lbl, theme_tip) = match (lang, theme) {
@@ -408,6 +430,10 @@ pub fn draw_top_tab_bar(
         } else if tab == TopTab::SystemDisplay && vm.system_profile.is_none() && !vm.worker_busy {
             actions.commands.push(WorkerCommand::RefreshSystemProfile);
         }
+    }
+    if let Some(new_lang) = selected_lang {
+        vm.lang = new_lang;
+        actions.commands.push(WorkerCommand::SetLanguage(new_lang));
     }
     if toggle_theme {
         vm.theme = vm.theme.toggled();
@@ -648,19 +674,26 @@ pub fn draw_app_list_view(
             Language::Ru => "Сводка сервера",
             Language::En => "Server Summary",
         };
-        let display_val = snap.server.display.as_deref().unwrap_or("<unset>");
+        let display_val = snap.server.display.as_deref().unwrap_or(match vm.lang {
+            Language::Ru => "<не задано>",
+            Language::En => "<unset>",
+        });
         let clients_val = snap.clients.len().to_string();
         let objects_val = total_objects.to_string();
         let mem_val = format_bytes_compact(total_bytes);
         let leaks_val = leak_count.to_string();
+        let (lbl_server, lbl_clients, lbl_objects, lbl_mem, lbl_leaks) = match vm.lang {
+            Language::Ru => ("Сервер", "Клиенты", "Объекты", "Память", "Утечки"),
+            Language::En => ("Server", "Clients", "Objects", "Mem", "Leaks"),
+        };
         let chips = [
-            KpiChip::new("Server", snap.server.kind.as_str(), pal.accent),
+            KpiChip::new(lbl_server, snap.server.kind.as_str(), pal.accent),
             KpiChip::new("DISPLAY", display_val, pal.text_primary),
-            KpiChip::new("Clients", &clients_val, pal.text_primary),
-            KpiChip::new("Objects", &objects_val, pal.text_primary),
-            KpiChip::new("Mem", &mem_val, pal.text_primary),
+            KpiChip::new(lbl_clients, &clients_val, pal.text_primary),
+            KpiChip::new(lbl_objects, &objects_val, pal.text_primary),
+            KpiChip::new(lbl_mem, &mem_val, pal.text_primary),
             KpiChip::new(
-                "Leaks",
+                lbl_leaks,
                 &leaks_val,
                 if leak_count > 0 { pal.orphaned } else { pal.ok },
             ),
@@ -1084,22 +1117,27 @@ fn draw_app_list_table(
                     };
                     ui.label(RichText::new(title).strong());
                     if let Some(badge) = c.container.badge() {
-                        ui.label(
-                            RichText::new(format!("Container: {badge}"))
-                                .small()
-                                .color(pal.accent),
-                        );
+                        let container_lbl = match lang {
+                            Language::Ru => format!("Контейнер: {badge}"),
+                            Language::En => format!("Container: {badge}"),
+                        };
+                        ui.label(RichText::new(container_lbl).small().color(pal.accent));
                     }
-                    let pid_src = detail
-                        .map(|d| d.pid_source.as_str())
-                        .unwrap_or("unavailable");
+                    let pid_src = detail.map(|d| d.pid_source.as_str()).unwrap_or(match lang {
+                        Language::Ru => "недоступно",
+                        Language::En => "unavailable",
+                    });
                     let pid_str = c
                         .pid
                         .map_or_else(|| "—".to_owned(), |p| format!("{p} ({pid_src})"));
                     ui.label(RichText::new(format!("PID: {pid_str}")).monospace().small());
+                    let mask_lbl = match lang {
+                        Language::Ru => "маска",
+                        Language::En => "mask",
+                    };
                     ui.label(
                         RichText::new(format!(
-                            "Client ID: {} (mask 0x{:08x})",
+                            "Client ID: {} ({mask_lbl} 0x{:08x})",
                             c.client_id_hex(),
                             c.client_mask
                         ))
@@ -1205,7 +1243,11 @@ pub fn draw_app_watch_view(
 
     // Top control bar inside AppWatch.
     ui.horizontal_wrapped(|ui| {
-        if ui.button("← Back to List").clicked() {
+        let back_lbl = match vm.lang {
+            Language::Ru => "← Назад к списку",
+            Language::En => "← Back to List",
+        };
+        if ui.button(back_lbl).clicked() {
             vm.selected_history_index = None;
             vm.hide_unchanged = false;
             vm.confirm_purge_unchanged = false;
@@ -1223,33 +1265,54 @@ pub fn draw_app_watch_view(
 
         match watch_state {
             WatchState::Active => {
-                ui.colored_label(pal.live_badge, RichText::new("● LIVE 1s").strong());
-                if ui.button("Pause").clicked() {
+                let live_lbl = match vm.lang {
+                    Language::Ru => "● LIVE 1 с",
+                    Language::En => "● LIVE 1s",
+                };
+                let pause_lbl = match vm.lang {
+                    Language::Ru => "Пауза",
+                    Language::En => "Pause",
+                };
+                ui.colored_label(pal.live_badge, RichText::new(live_lbl).strong());
+                if ui.button(pause_lbl).clicked() {
                     actions.commands.push(WorkerCommand::PauseWatch);
                 }
             }
             WatchState::PausedByUser => {
-                ui.colored_label(pal.paused_badge, RichText::new("⏸ PAUSED").strong());
-                if ui.button("Resume").clicked() {
+                let paused_lbl = match vm.lang {
+                    Language::Ru => "⏸ ПАУЗА",
+                    Language::En => "⏸ PAUSED",
+                };
+                let resume_lbl = match vm.lang {
+                    Language::Ru => "Продолжить",
+                    Language::En => "Resume",
+                };
+                ui.colored_label(pal.paused_badge, RichText::new(paused_lbl).strong());
+                if ui.button(resume_lbl).clicked() {
                     actions.commands.push(WorkerCommand::ResumeWatch);
                 }
             }
             WatchState::PausedDisconnected { .. } => {
-                ui.colored_label(pal.orphaned, RichText::new("● DISCONNECTED").strong());
-                if ui.button("Retry").clicked() {
+                let disc_lbl = match vm.lang {
+                    Language::Ru => "● ОТКЛЮЧЕНО",
+                    Language::En => "● DISCONNECTED",
+                };
+                let retry_lbl = match vm.lang {
+                    Language::Ru => "Повторить",
+                    Language::En => "Retry",
+                };
+                ui.colored_label(pal.orphaned, RichText::new(disc_lbl).strong());
+                if ui.button(retry_lbl).clicked() {
                     actions.commands.push(WorkerCommand::ResumeWatch);
                 }
             }
         }
 
-        ui.label(
-            RichText::new(format!(
-                "Records: {} / {}",
-                state.history.len(),
-                DEFAULT_MAX_RECORDS
-            ))
-            .monospace(),
-        );
+        let records_lbl = match vm.lang {
+            Language::Ru => format!("Записи: {} / {}", state.history.len(), DEFAULT_MAX_RECORDS),
+            Language::En => format!("Records: {} / {}", state.history.len(), DEFAULT_MAX_RECORDS),
+        };
+        ui.label(RichText::new(records_lbl).monospace());
 
         egui::ComboBox::from_id_salt("export_format_combo")
             .width(62.0)
@@ -1364,22 +1427,26 @@ pub fn draw_app_watch_view(
         }
         if vm.baseline.is_some() {
             let clear_lbl = match vm.lang {
-                Language::Ru => "Clear Baseline",
+                Language::Ru => "Сброс Baseline",
                 Language::En => "Clear Baseline",
             };
             if ui.button(clear_lbl).clicked() {
                 vm.clear_baseline();
             }
             let changed_lbl = match vm.lang {
-                Language::Ru => "Changed Only (Δ != 0)",
+                Language::Ru => "Только изменившиеся (Δ != 0)",
                 Language::En => "Changed Only (Δ != 0)",
             };
             ui.checkbox(&mut vm.baseline_changed_only, changed_lbl);
         }
 
+        let return_live_lbl = match vm.lang {
+            Language::Ru => "Вернуться к Live",
+            Language::En => "Return to Live",
+        };
         if vm.selected_history_index.is_some()
             && ui
-                .button(RichText::new("Return to Live").strong().color(pal.accent))
+                .button(RichText::new(return_live_lbl).strong().color(pal.accent))
                 .clicked()
         {
             vm.return_to_live();
@@ -1456,7 +1523,11 @@ pub fn draw_app_watch_view(
         if let Some(ref err) = state.last_error {
             draw_error_banner(ui, err, vm.lang, vm.show_debug_drawer, pal);
         } else {
-            ui.label(RichText::new("Collecting initial watch snapshot…").color(pal.text_muted));
+            let wait_lbl = match vm.lang {
+                Language::Ru => "Сбор первого снимка…",
+                Language::En => "Collecting initial watch snapshot…",
+            };
+            ui.label(RichText::new(wait_lbl).color(pal.text_muted));
         }
         return;
     };
@@ -1466,9 +1537,31 @@ pub fn draw_app_watch_view(
         .auto_shrink([false, false])
         .show(ui, |ui| {
             // High-visibility post-exit orphan leak banner.
+            let show_leaks_lbl = match vm.lang {
+                Language::Ru => "Показать утекающие элементы",
+                Language::En => "Show leaking elements",
+            };
             if record.leak_status == LeakStatus::OrphanedLeak
                 || record.process_status.is_orphaned_or_retained()
             {
+                let orphan_title = match vm.lang {
+                    Language::Ru => "ОСИРОТЕВШАЯ УТЕЧКА ПОСЛЕ ЗАВЕРШЕНИЯ",
+                    Language::En => "ORPHANED POST-EXIT LEAK",
+                };
+                let orphan_body = match vm.lang {
+                    Language::Ru => format!(
+                        "Статус процесса: {} — {} объектов ({}) остаются в памяти оконного сервера!",
+                        record.process_status.as_str(),
+                        record.total_objects,
+                        format_bytes_compact(record.total_estimated_bytes)
+                    ),
+                    Language::En => format!(
+                        "Process status: {} — {} object(s) ({}) remain in display server memory!",
+                        record.process_status.as_str(),
+                        record.total_objects,
+                        format_bytes_compact(record.total_estimated_bytes)
+                    ),
+                };
                 Frame::new()
                     .fill(pal.orphaned_bg)
                     .stroke(Stroke::new(1.5_f32, pal.orphaned))
@@ -1477,18 +1570,13 @@ pub fn draw_app_watch_view(
                     .show(ui, |ui| {
                         ui.horizontal_wrapped(|ui| {
                             ui.label(
-                                RichText::new("ORPHANED POST-EXIT LEAK")
+                                RichText::new(orphan_title)
                                     .strong()
                                     .size(14.5)
                                     .color(pal.orphaned),
                             );
-                            ui.label(format!(
-                                "Process status: {} — {} object(s) ({}) remain in display server memory!",
-                                record.process_status.as_str(),
-                                record.total_objects,
-                                format_bytes_compact(record.total_estimated_bytes)
-                            ));
-                            if ui.small_button("Show leaking elements").clicked() {
+                            ui.label(orphan_body);
+                            if ui.small_button(show_leaks_lbl).clicked() {
                                 actions.open_visual_leaks = true;
                                 vm.visual.filter = super::visual_vm::VisualFilter::Leaking;
                                 vm.watch_sub_tab = AppWatchSubTab::VisualElements;
@@ -1497,6 +1585,10 @@ pub fn draw_app_watch_view(
                     });
                 ui.add_space(6.0);
             } else if record.leak_status == LeakStatus::SuspectedLeak {
+                let suspected_title = match vm.lang {
+                    Language::Ru => "ПОДОЗРЕНИЕ НА УТЕЧКУ",
+                    Language::En => "SUSPECTED LEAK",
+                };
                 Frame::new()
                     .fill(pal.bg_card_alt)
                     .stroke(Stroke::new(1.2_f32, pal.suspected))
@@ -1506,12 +1598,12 @@ pub fn draw_app_watch_view(
                         ui.horizontal_wrapped(|ui| {
                             ui.colored_label(
                                 pal.suspected,
-                                RichText::new("SUSPECTED LEAK").strong(),
+                                RichText::new(suspected_title).strong(),
                             );
                             if let Some(reason) = state.history.latest_leak_explanations().first() {
                                 ui.label(reason);
                             }
-                            if ui.small_button("Show leaking elements").clicked() {
+                            if ui.small_button(show_leaks_lbl).clicked() {
                                 actions.open_visual_leaks = true;
                                 vm.visual.filter = super::visual_vm::VisualFilter::Leaking;
                                 vm.watch_sub_tab = AppWatchSubTab::VisualElements;
@@ -1522,10 +1614,11 @@ pub fn draw_app_watch_view(
             }
 
             if let Some(ref note) = state.disconnect_note {
-                ui.colored_label(
-                    pal.paused_badge,
-                    format!("Note: {note} — history preserved for export."),
-                );
+                let note_txt = match vm.lang {
+                    Language::Ru => format!("Примечание: {note} — история сохранена для экспорта."),
+                    Language::En => format!("Note: {note} — history preserved for export."),
+                };
+                ui.colored_label(pal.paused_badge, note_txt);
             }
 
             // KPI Cards strip (collapsible + responsive equal-width chip grid so all chips resize together).
@@ -1542,7 +1635,12 @@ pub fn draw_app_watch_view(
                     "{} ({mem_sign}{mem_delta})",
                     format_bytes_compact(record.total_estimated_bytes)
                 );
-                let ts_label = if is_pinned { "Pinned @" } else { "Latest @" };
+                let ts_label = match (vm.lang, is_pinned) {
+                    (Language::Ru, true) => "Закреплено @",
+                    (Language::Ru, false) => "Последний @",
+                    (Language::En, true) => "Pinned @",
+                    (Language::En, false) => "Latest @",
+                };
                 let ts_val = record.local_timestamp();
                 let ts_color = if is_pinned { pal.growing } else { pal.accent };
                 let xid_info = state.last_server_info.as_ref().and_then(|srv| {
@@ -1563,19 +1661,23 @@ pub fn draw_app_watch_view(
                         (text, color)
                     })
                 });
+                let (w_obj, w_mem, w_status, w_verdict, w_xid) = match vm.lang {
+                    Language::Ru => ("Объекты", "Память", "Статус", "Вердикт", "Пул XID"),
+                    Language::En => ("Objects", "Memory", "Status", "Verdict", "XID Pool"),
+                };
                 let mut chips = vec![
-                    KpiChip::new("Objects", &obj_val, pal.text_primary),
-                    KpiChip::new("Memory", &mem_val, pal.text_primary),
-                    KpiChip::new("Status", record.process_status.as_str(), pal.text_primary),
+                    KpiChip::new(w_obj, &obj_val, pal.text_primary),
+                    KpiChip::new(w_mem, &mem_val, pal.text_primary),
+                    KpiChip::new(w_status, record.process_status.as_str(), pal.text_primary),
                     KpiChip::new(
-                        "Verdict",
+                        w_verdict,
                         record.leak_status.as_str(),
                         pal.leak_color(record.leak_status),
                     ),
                     KpiChip::new(ts_label, &ts_val, ts_color),
                 ];
                 if let Some((ref xid_text, xid_color)) = xid_info {
-                    chips.push(KpiChip::new("XID Pool", xid_text, xid_color));
+                    chips.push(KpiChip::new(w_xid, xid_text, xid_color));
                 }
                 let kpi_title = match vm.lang {
                     Language::Ru => "Метрики",
@@ -1611,6 +1713,14 @@ pub fn draw_app_watch_view(
                     gpu_chips.push(KpiChip::new("DRM GTT", &gtt_val, pal.text_primary));
                     gpu_chips.push(KpiChip::new("DRM System", &sys_val, pal.text_primary));
                 }
+                let wayland_note = match vm.lang {
+                    Language::Ru => {
+                        "[Wayland] Нативный клиент (без X11 XID; мониторинг через /proc)"
+                    }
+                    Language::En => {
+                        "[Wayland] Native client (no X11 XIDs; monitoring via /proc)"
+                    }
+                };
                 draw_collapsible_block(
                     ui,
                     vm,
@@ -1623,11 +1733,9 @@ pub fn draw_app_watch_view(
                             record.meta.client_id,
                         ) {
                             ui.label(
-                                RichText::new(
-                                    "[Wayland] Native client (no X11 XIDs; monitoring via /proc)",
-                                )
-                                .small()
-                                .color(pal.accent),
+                                RichText::new(wayland_note)
+                                    .small()
+                                    .color(pal.accent),
                             );
                             ui.add_space(3.0);
                         }
@@ -1683,16 +1791,30 @@ pub fn draw_app_watch_view(
 
             if let (Some(base), Some(diff)) = (vm.baseline.as_ref(), app_diff.as_ref()) {
                 let elapsed = base.format_elapsed(current_unix_secs());
-                let base_title = format!(
-                    "Baseline: {} (elapsed: {elapsed}) | Base: {} | Peak: {} | Current: {} | Net Δ: {}",
-                    diff.baseline_timestamp,
-                    diff.base_total_objects,
-                    diff.peak_total_objects,
-                    diff.current_total_objects,
-                    format_signed_i64(diff.net_delta_objects),
-                );
+                let base_title = match vm.lang {
+                    Language::Ru => format!(
+                        "Baseline: {} (прошло: {elapsed}) | База: {} | Пик: {} | Текущее: {} | Итог Δ: {}",
+                        diff.baseline_timestamp,
+                        diff.base_total_objects,
+                        diff.peak_total_objects,
+                        diff.current_total_objects,
+                        format_signed_i64(diff.net_delta_objects),
+                    ),
+                    Language::En => format!(
+                        "Baseline: {} (elapsed: {elapsed}) | Base: {} | Peak: {} | Current: {} | Net Δ: {}",
+                        diff.baseline_timestamp,
+                        diff.base_total_objects,
+                        diff.peak_total_objects,
+                        diff.current_total_objects,
+                        format_signed_i64(diff.net_delta_objects),
+                    ),
+                };
                 let border = pal.accent.gamma_multiply(0.55);
                 let changed_only = vm.baseline_changed_only;
+                let headers: [&str; 6] = match vm.lang {
+                    Language::Ru => ["Ресурс", "База", "Пик", "Текущее", "Итог Δ", "% Δ"],
+                    Language::En => ["Resource", "Base", "Peak", "Current", "Net Δ", "% Δ"],
+                };
                 draw_collapsible_block(ui, vm, "watch_baseline", &base_title, pal, border, |ui| {
                     let diff_rows = diff.filtered_rows(changed_only);
                     if !diff_rows.is_empty() {
@@ -1709,8 +1831,6 @@ pub fn draw_app_watch_view(
                         let d_widths =
                             solve_column_widths(d_avail, DIFF_COLS, BREAKDOWN_TABLE_PARAMS);
                         let d_hdr_style = RowStyle::flat(pal.bg_card_alt, 2);
-                        const HEADERS: [&str; 6] =
-                            ["Resource", "Base", "Peak", "Current", "Net Δ", "% Δ"];
                         draw_table_header(
                             ui,
                             d_avail,
@@ -1719,7 +1839,7 @@ pub fn draw_app_watch_view(
                             BREAKDOWN_TABLE_PARAMS,
                             d_hdr_style,
                             |ui, col_idx, _| {
-                                if let Some(title) = HEADERS.get(col_idx) {
+                                if let Some(title) = headers.get(col_idx) {
                                     ui.label(
                                         RichText::new(*title)
                                             .small()
@@ -1883,6 +2003,7 @@ pub fn draw_app_watch_view(
             let selected_hist = vm.selected_history_index;
             let enabled_series = vm.enabled_series.clone();
             let mut clicked_plot_idx = None;
+            let plot_lang = vm.lang;
             draw_collapsible_block(ui, vm, "watch_plot", plot_title, pal, pal.border, |ui| {
                 clicked_plot_idx = draw_multi_series_plot(
                     ui,
@@ -1891,6 +2012,7 @@ pub fn draw_app_watch_view(
                     &enabled_series,
                     selected_hist,
                     baseline_marker,
+                    plot_lang,
                     pal,
                     plot_cache,
                 );
@@ -2187,10 +2309,18 @@ fn draw_watch_breakdown_block(
     is_pinned: bool,
     pal: Palette,
 ) {
-    let title = if is_pinned {
-        format!("Resource Breakdown — pinned record #{}", record.sequence_no)
-    } else {
-        "Resource Breakdown — live (toggle checkboxes to plot)".to_owned()
+    let title = match (vm.lang, is_pinned) {
+        (Language::Ru, true) => format!(
+            "Разбивка ресурсов — закреплён снимок #{}",
+            record.sequence_no
+        ),
+        (Language::Ru, false) => {
+            "Разбивка ресурсов — live (отметьте флажки для графика)".to_owned()
+        }
+        (Language::En, true) => {
+            format!("Resource Breakdown — pinned record #{}", record.sequence_no)
+        }
+        (Language::En, false) => "Resource Breakdown — live (toggle checkboxes to plot)".to_owned(),
     };
     let total_obj_denom = record.total_objects.max(1) as f64;
     let expanded = vm.is_block_expanded("watch_breakdown");
@@ -2221,12 +2351,16 @@ fn draw_watch_breakdown_block(
             ui.add_space(4.0);
             // Built-in series toggles.
             ui.horizontal_wrapped(|ui| {
+                let (total_lbl, mem_lbl) = match vm.lang {
+                    Language::Ru => ("График: всего объектов", "График: оц. память (KiB)"),
+                    Language::En => ("Plot: Total Objects", "Plot: Est. Mem (KiB)"),
+                };
                 let mut total_on = vm.enabled_series.contains(&ChartSeriesKey::TotalObjects);
-                if ui.checkbox(&mut total_on, "Plot: Total Objects").changed() {
+                if ui.checkbox(&mut total_on, total_lbl).changed() {
                     vm.toggle_series(ChartSeriesKey::TotalObjects);
                 }
                 let mut mem_on = vm.enabled_series.contains(&ChartSeriesKey::MemoryKiB);
-                if ui.checkbox(&mut mem_on, "Plot: Est. Mem (KiB)").changed() {
+                if ui.checkbox(&mut mem_on, mem_lbl).changed() {
                     vm.toggle_series(ChartSeriesKey::MemoryKiB);
                 }
             });
@@ -2257,14 +2391,21 @@ fn draw_watch_breakdown_block(
                 BREAKDOWN_TABLE_PARAMS,
                 bd_hdr_style,
                 |ui, col_idx, _spec| {
-                    let label = match col_idx {
-                        0 => "Plot",
-                        1 => "Resource",
-                        2 => "Count",
-                        3 => "Bytes",
-                        4 => "Δ 1s",
-                        5 => "Δ Sess",
-                        6 => "% Obj",
+                    let label = match (vm.lang, col_idx) {
+                        (Language::Ru, 0) => "Граф.",
+                        (Language::Ru, 1) => "Ресурс",
+                        (Language::Ru, 2) => "Кол-во",
+                        (Language::Ru, 3) => "Байты",
+                        (Language::Ru, 4) => "Δ 1 с",
+                        (Language::Ru, 5) => "Δ сесс.",
+                        (Language::Ru, 6) => "% об.",
+                        (Language::En, 0) => "Plot",
+                        (Language::En, 1) => "Resource",
+                        (Language::En, 2) => "Count",
+                        (Language::En, 3) => "Bytes",
+                        (Language::En, 4) => "Δ 1s",
+                        (Language::En, 5) => "Δ Sess",
+                        (Language::En, 6) => "% Obj",
                         _ => "",
                     };
                     ui.label(RichText::new(label).strong().small());
@@ -3731,7 +3872,11 @@ fn draw_kv_table(
                 1 => {
                     ui.vertical(|ui| {
                         ui.add(egui::Label::new(RichText::new(value).monospace().small()).wrap());
-                        if value_opt.is_some() && ui.small_button("Copy").clicked() {
+                        let copy_lbl = match lang {
+                            Language::Ru => "Коп.",
+                            Language::En => "Copy",
+                        };
+                        if value_opt.is_some() && ui.small_button(copy_lbl).clicked() {
                             actions.copy_text = Some(value.to_owned());
                         }
                     });
@@ -4121,7 +4266,11 @@ fn draw_category_body(
                                         )
                                         .wrap(),
                                     );
-                                    if ui.small_button("Copy").clicked() {
+                                    let copy_lbl = match lang {
+                                        Language::Ru => "Коп.",
+                                        Language::En => "Copy",
+                                    };
+                                    if ui.small_button(copy_lbl).clicked() {
                                         actions.copy_text = Some(s.path.clone());
                                     }
                                 });
@@ -4212,7 +4361,11 @@ fn draw_category_body(
                                         )
                                         .wrap(),
                                     );
-                                    if ui.small_button("Copy").clicked() {
+                                    let copy_lbl = match lang {
+                                        Language::Ru => "Коп.",
+                                        Language::En => "Copy",
+                                    };
+                                    if ui.small_button(copy_lbl).clicked() {
                                         actions.copy_text = Some(a.path.clone());
                                     }
                                 });
@@ -4934,6 +5087,14 @@ fn draw_data_sources_section(
                     .max(0.0),
             );
 
+            let popup_state_id = egui::Id::new("sys_source_summary_popup_state");
+            let popup_rect_id = egui::Id::new("sys_source_summary_popup_rect");
+            type SrcPopupState = (usize, Rect, String, String);
+            let prev_state: Option<SrcPopupState> = ui.ctx().data(|d| d.get_temp(popup_state_id));
+            let prev_popup_rect: Option<Rect> = ui.ctx().data(|d| d.get_temp(popup_rect_id));
+            let pointer_pos = ui.input(|i| i.pointer.hover_pos());
+            let mut hovered_state: Option<SrcPopupState> = None;
+
             for (row_idx, src) in filtered.iter().enumerate() {
                 let used = draw_table_row(
                     ui,
@@ -4980,7 +5141,11 @@ fn draw_data_sources_section(
                                     )
                                     .wrap(),
                                 );
-                                if ui.small_button("Copy").clicked() {
+                                let copy_lbl = match lang {
+                                    Language::Ru => "Коп.",
+                                    Language::En => "Copy",
+                                };
+                                if ui.small_button(copy_lbl).clicked() {
                                     actions.copy_text = Some(src.location.clone());
                                 }
                             });
@@ -4991,7 +5156,19 @@ fn draw_data_sources_section(
                             } else {
                                 &src.summary
                             };
-                            ui.add(egui::Label::new(RichText::new(s).monospace().small()).wrap());
+                            let lbl_resp = ui.add(
+                                egui::Label::new(RichText::new(s).monospace().small())
+                                    .wrap()
+                                    .sense(egui::Sense::hover()),
+                            );
+                            if src.is_truncated() && lbl_resp.hovered() {
+                                hovered_state = Some((
+                                    row_idx,
+                                    lbl_resp.rect,
+                                    src.location.clone(),
+                                    src.full_text().to_owned(),
+                                ));
+                            }
                         }
                         4 => {
                             ui.add(
@@ -5007,6 +5184,95 @@ fn draw_data_sources_section(
                     },
                 );
                 max_ov = max_ov.max((used - inner_w).max(0.0));
+            }
+
+            let active_popup: Option<SrcPopupState> = if hovered_state.is_some() {
+                hovered_state
+            } else if let Some(prev) = prev_state {
+                let over_popup = prev_popup_rect
+                    .is_some_and(|r| pointer_pos.is_some_and(|p| r.expand(6.0).contains(p)));
+                let over_anchor = pointer_pos.is_some_and(|p| prev.1.expand(4.0).contains(p));
+                if over_popup || over_anchor {
+                    Some(prev)
+                } else {
+                    None
+                }
+            } else {
+                None
+            };
+
+            if let Some((active_idx, anchor_rect, location, full_text)) = active_popup {
+                let screen = ui.ctx().screen_rect();
+                let max_popup_w = 560.0_f32.min((screen.width() - 24.0).max(200.0));
+                let popup_max_h = 320.0_f32.min((screen.height() - 48.0).max(120.0));
+                let popup_x = anchor_rect.left().clamp(
+                    screen.left() + 8.0,
+                    (screen.right() - max_popup_w - 8.0).max(screen.left() + 8.0),
+                );
+                let popup_y = if anchor_rect.bottom() + 4.0 + popup_max_h <= screen.bottom() - 8.0 {
+                    anchor_rect.bottom() + 4.0
+                } else {
+                    (anchor_rect.top() - popup_max_h - 4.0).max(screen.top() + 8.0)
+                };
+                let area_resp = egui::Area::new(egui::Id::new("sys_source_summary_popup"))
+                    .order(egui::Order::Foreground)
+                    .fixed_pos(egui::pos2(popup_x, popup_y))
+                    .show(ui.ctx(), |ui| {
+                        Frame::popup(ui.style())
+                            .fill(pal.bg_card)
+                            .stroke(Stroke::new(1.0_f32, pal.border))
+                            .inner_margin(egui::Margin::same(10))
+                            .show(ui, |ui| {
+                                ui.set_max_width(max_popup_w);
+                                ui.horizontal(|ui| {
+                                    ui.add(
+                                        egui::Label::new(
+                                            RichText::new(&location).monospace().small().strong(),
+                                        )
+                                        .wrap(),
+                                    );
+                                    let copy_lbl = match lang {
+                                        Language::Ru => "Коп.",
+                                        Language::En => "Copy",
+                                    };
+                                    if ui.small_button(copy_lbl).clicked() {
+                                        actions.copy_text = Some(full_text.clone());
+                                    }
+                                });
+                                ui.separator();
+                                let scroll_out = ScrollArea::vertical()
+                                    .id_salt(("sys_source_full_scroll", active_idx))
+                                    .max_height(popup_max_h)
+                                    .auto_shrink([false, true])
+                                    .show(ui, |ui| {
+                                        ui.add(
+                                            egui::Label::new(
+                                                RichText::new(&full_text).monospace().small(),
+                                            )
+                                            .wrap()
+                                            .selectable(true),
+                                        );
+                                    });
+                                isolate_inner_scroll_wheel(
+                                    ui,
+                                    scroll_out.inner_rect,
+                                    scroll_out.content_size.y,
+                                );
+                            });
+                    });
+                ui.ctx().data_mut(|d| {
+                    d.insert_temp(
+                        popup_state_id,
+                        (active_idx, anchor_rect, location, full_text),
+                    )
+                });
+                ui.ctx()
+                    .data_mut(|d| d.insert_temp(popup_rect_id, area_resp.response.rect));
+            } else {
+                ui.ctx().data_mut(|d| {
+                    d.remove::<SrcPopupState>(popup_state_id);
+                    d.remove::<Rect>(popup_rect_id);
+                });
             }
         });
     max_ov = max_ov.max((resp.response.rect.width() - outer_w).max(0.0));
@@ -5167,7 +5433,11 @@ fn draw_system_debug_diagnostics(
                                         )
                                         .wrap(),
                                     );
-                                    if ui.small_button("Copy").clicked() {
+                                    let copy_lbl = match lang {
+                                        Language::Ru => "Коп.",
+                                        Language::En => "Copy",
+                                    };
+                                    if ui.small_button(copy_lbl).clicked() {
                                         actions.copy_text = Some(s.location.clone());
                                     }
                                 });
@@ -5427,14 +5697,19 @@ pub fn draw_debug_drawer(
         .corner_radius(CornerRadius::same(6))
         .inner_margin(egui::Margin::same(8))
         .show(ui, |ui| {
-            ui.label(
-                RichText::new(format!(
+            let dbg_title = match lang {
+                Language::Ru => format!(
+                    "{} (записей: {})",
+                    t(lang, TextKey::DebugPanelTitle),
+                    log_buffer.len()
+                ),
+                Language::En => format!(
                     "{} ({} entries)",
                     t(lang, TextKey::DebugPanelTitle),
                     log_buffer.len()
-                ))
-                .strong(),
-            );
+                ),
+            };
+            ui.label(RichText::new(dbg_title).strong());
             let layout_color = if layout_diag.overlap_count > 0 {
                 pal.growing
             } else {
@@ -6622,6 +6897,7 @@ mod layout_tests {
                 purpose_en: "X11 authorization cookie file (masked).",
                 purpose_ru: "Файл авторизации X11 (скрыт).",
                 summary: "128 B".to_owned(),
+                full_summary: None,
                 duration_us: 45,
             }],
             warnings: vec![format!("Sample warning with unbroken path: {long_path}")],

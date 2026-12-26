@@ -247,11 +247,18 @@ impl GuiApp {
                 }
                 WorkerEvent::ExportFinished { result } => match result {
                     Ok(report) => {
-                        let msg = format!(
-                            "Saved {} record(s) to {}",
-                            report.records_written,
-                            report.path.display()
-                        );
+                        let msg = match self.vm.lang {
+                            Language::Ru => format!(
+                                "Сохранено записей ({}) в {}",
+                                report.records_written,
+                                report.path.display()
+                            ),
+                            Language::En => format!(
+                                "Saved {} record(s) to {}",
+                                report.records_written,
+                                report.path.display()
+                            ),
+                        };
                         self.vm.set_toast(msg, Some(report.path), false);
                         if let Some(target_display) = self.vm.pending_save_then_switch.take() {
                             self.worker.send(WorkerCommand::SwitchDisplay {
@@ -507,7 +514,11 @@ impl eframe::App for GuiApp {
                         ui.horizontal_wrapped(|ui| {
                             ui.colored_label(border, &toast.message);
                             if let Some(ref p) = toast.path {
-                                if ui.small_button("Copy Path").clicked() {
+                                let copy_lbl = match self.vm.lang {
+                                    Language::Ru => "Копировать путь",
+                                    Language::En => "Copy Path",
+                                };
+                                if ui.small_button(copy_lbl).clicked() {
                                     actions.copy_text = Some(p.display().to_string());
                                 }
                             }
@@ -565,7 +576,11 @@ impl eframe::App for GuiApp {
 
         if let Some(text) = actions.copy_text {
             ctx.copy_text(text);
-            self.vm.set_toast("Copied to clipboard", None, false);
+            let copied_msg = match self.vm.lang {
+                Language::Ru => "Скопировано в буфер обмена",
+                Language::En => "Copied to clipboard",
+            };
+            self.vm.set_toast(copied_msg, None, false);
         }
 
         for cmd in actions.commands {

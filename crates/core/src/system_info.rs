@@ -146,6 +146,8 @@ pub struct DataSourceRecord {
     pub purpose_en: &'static str,
     pub purpose_ru: &'static str,
     pub summary: String,
+    /// Full untruncated (but redacted) content when `summary` was shortened with `...`.
+    pub full_summary: Option<String>,
     pub duration_us: u64,
 }
 
@@ -157,6 +159,18 @@ impl DataSourceRecord {
             Language::En => self.purpose_en,
             Language::Ru => self.purpose_ru,
         }
+    }
+
+    /// Returns the full untruncated (redacted) summary text if available, otherwise `summary`.
+    #[must_use]
+    pub fn full_text(&self) -> &str {
+        self.full_summary.as_deref().unwrap_or(&self.summary)
+    }
+
+    /// Returns `true` when `summary` was truncated and full text is available on hover.
+    #[must_use]
+    pub const fn is_truncated(&self) -> bool {
+        self.full_summary.is_some()
     }
 }
 
@@ -549,6 +563,24 @@ impl<'a> Collector<'a> {
         summary: impl Into<String>,
         started: Instant,
     ) {
+        self.push_source_with_full(
+            category, kind, location, status, purpose_en, purpose_ru, summary, None, started,
+        );
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    fn push_source_with_full(
+        &mut self,
+        category: InfoCategory,
+        kind: DataSourceKind,
+        location: impl Into<String>,
+        status: SourceAccessStatus,
+        purpose_en: &'static str,
+        purpose_ru: &'static str,
+        summary: impl Into<String>,
+        full_summary: Option<String>,
+        started: Instant,
+    ) {
         let duration_us = u64::try_from(started.elapsed().as_micros()).unwrap_or(u64::MAX);
         self.sources.push(DataSourceRecord {
             category,
@@ -558,6 +590,7 @@ impl<'a> Collector<'a> {
             purpose_en,
             purpose_ru,
             summary: summary.into(),
+            full_summary,
             duration_us,
         });
     }
@@ -595,7 +628,12 @@ impl<'a> Collector<'a> {
                         trimmed.to_owned()
                     };
                     let excerpt = shorten_single_line(&clean, 88);
-                    self.push_source(
+                    let full_summary = if excerpt != clean {
+                        Some(clean.clone())
+                    } else {
+                        None
+                    };
+                    self.push_source_with_full(
                         category,
                         kind,
                         abs_path,
@@ -603,6 +641,7 @@ impl<'a> Collector<'a> {
                         purpose_en,
                         purpose_ru,
                         excerpt,
+                        full_summary,
                         started,
                     );
                     Some(clean)
@@ -635,14 +674,21 @@ impl<'a> Collector<'a> {
                 } else {
                     val.to_owned()
                 };
-                self.push_source(
+                let excerpt = shorten_single_line(&shown, 88);
+                let full_summary = if excerpt != shown {
+                    Some(shown.clone())
+                } else {
+                    None
+                };
+                self.push_source_with_full(
                     category,
                     DataSourceKind::EnvVar,
                     key,
                     SourceAccessStatus::Read,
                     purpose_en,
                     purpose_ru,
-                    shorten_single_line(&shown, 88),
+                    excerpt,
+                    full_summary,
                     started,
                 );
                 Some(shown)
@@ -1187,14 +1233,21 @@ impl<'a> Collector<'a> {
                         .collect();
                     format!("{} found: {}", found.len(), names.join(", "))
                 };
-                self.push_source(
+                let excerpt = shorten_single_line(&summary, 110);
+                let full_summary = if excerpt != summary {
+                    Some(summary)
+                } else {
+                    None
+                };
+                self.push_source_with_full(
                     InfoCategory::DisplayServerAndStack,
                     DataSourceKind::ProcessScan,
                     "/proc/<pid>/{comm,cmdline}",
                     SourceAccessStatus::Read,
                     "Scans running display servers, Wayland compositors, WMs, and display managers",
                     "Сканирует запущенные оконные серверы, композиторы Wayland, WM и менеджеры входа",
-                    shorten_single_line(&summary, 110),
+                    excerpt,
+                    full_summary,
                     started,
                 );
             }
@@ -1470,14 +1523,21 @@ impl<'a> Collector<'a> {
                             .join(", ")
                     )
                 };
-                self.push_source(
+                let excerpt = shorten_single_line(&summary, 110);
+                let full_summary = if excerpt != summary {
+                    Some(summary)
+                } else {
+                    None
+                };
+                self.push_source_with_full(
                     InfoCategory::GraphicsAndMonitors,
                     DataSourceKind::DeviceNode,
                     "/dev/dri",
                     status,
                     "Direct Rendering Manager (DRM/KMS) GPU device nodes",
                     "Узлы устройств графической подсистемы DRM/KMS (/dev/dri)",
-                    shorten_single_line(&summary, 110),
+                    excerpt,
+                    full_summary,
                     dri_started,
                 );
             }

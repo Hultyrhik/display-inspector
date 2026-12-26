@@ -1109,6 +1109,7 @@ mod tests {
                     purpose_en: "Distro identity",
                     purpose_ru: "Идентификация дистрибутива",
                     summary: "Ubuntu 24.04".to_owned(),
+                    full_summary: None,
                     duration_us: 120,
                 },
                 DataSourceRecord {
@@ -1119,6 +1120,7 @@ mod tests {
                     purpose_en: "Wayland compositor socket",
                     purpose_ru: "Сокет композитора Wayland",
                     summary: "not found".to_owned(),
+                    full_summary: None,
                     duration_us: 45,
                 },
                 DataSourceRecord {
@@ -1129,6 +1131,7 @@ mod tests {
                     purpose_en: "PARSEC label",
                     purpose_ru: "Метка PARSEC",
                     summary: "permission denied".to_owned(),
+                    full_summary: None,
                     duration_us: 900,
                 },
                 DataSourceRecord {
@@ -1139,6 +1142,7 @@ mod tests {
                     purpose_en: "Wayland socket name",
                     purpose_ru: "Имя сокета Wayland",
                     summary: "unset".to_owned(),
+                    full_summary: None,
                     duration_us: 5,
                 },
             ],

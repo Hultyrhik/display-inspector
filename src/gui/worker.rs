@@ -65,6 +65,8 @@ pub enum WorkerCommand {
     },
     /// Resets per-client element leak attribution baseline.
     ResetVisualTracker,
+    /// Updates the active UI language for error reports and exports.
+    SetLanguage(Language),
     Shutdown,
 }
 
@@ -320,7 +322,7 @@ fn sync_watch_header_and_latest(
 
 fn worker_loop(
     display_spec: Option<String>,
-    lang: Language,
+    mut lang: Language,
     cmd_rx: Receiver<WorkerCommand>,
     event_tx: SyncSender<WorkerEvent>,
     shared: Arc<Mutex<SharedGuiState>>,
@@ -380,6 +382,12 @@ fn worker_loop(
         if let Some(cmd) = command.take() {
             match cmd {
                 WorkerCommand::Shutdown => break,
+                WorkerCommand::SetLanguage(new_lang) => {
+                    lang = new_lang;
+                    if let Some(ctrl) = controller.as_mut() {
+                        ctrl.set_language(new_lang);
+                    }
+                }
                 WorkerCommand::ResetVisualTracker => {
                     visual_tracker = ElementLeakTracker::new();
                 }
