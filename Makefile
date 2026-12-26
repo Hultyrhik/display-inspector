@@ -1,4 +1,4 @@
-.PHONY: check fmt lint test build build-dev smoke local-matrix virtual-lab virtual-lab-dry virtual-lab-x11 virtual-lab-wayland run-latest deb install-hooks install-dependencies check-dependencies install-debug-alternatives check-debug-alternatives install-debug-alternatives-dry
+.PHONY: check fmt lint test build build-dev smoke local-matrix virtual-lab virtual-lab-dry virtual-lab-x11 virtual-lab-wayland run-latest deb install-hooks install-dependencies check-dependencies install-debug-alternatives check-debug-alternatives install-debug-alternatives-dry compare-alternatives compare-alternatives-live
 
 SUDO := $(shell if [ "$$(id -u)" -ne 0 ]; then echo sudo; fi)
 CARGO := $(shell if command -v cargo >/dev/null 2>&1; then echo cargo; elif [ -x "$$HOME/.cargo/bin/cargo" ]; then echo "$$HOME/.cargo/bin/cargo"; else echo cargo; fi)
@@ -112,3 +112,11 @@ install-debug-alternatives-dry:
 # Read-only status table of optional debug comparison tools (always exits 0 by default).
 check-debug-alternatives:
 	./scripts/debug-alternatives.sh --check $(ARGS)
+
+# Differential verification against installed reference CLI tools (isolated Xvfb).
+compare-alternatives:
+	./scripts/compare-alternatives.sh --xvfb $(ARGS)
+
+# Read-only differential verification against current live DISPLAY / WAYLAND_DISPLAY.
+compare-alternatives-live:
+	./scripts/compare-alternatives.sh --live $(ARGS)

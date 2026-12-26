@@ -1,7 +1,7 @@
 # Задача 031: [Верификация / Аудит] Харнесс сравнения с альтернативами (`compare-alternatives`), валидация выводов и реестр расхождений/пробелов
 
 - **Приоритет:** Наивысший
-- **Статус:** Not finished
+- **Статус:** Finished
 - **Зависимости:** `004`, `006`, `007`, `010`, `024`, `026`, `028`, `030`
 
 ## Цель
@@ -64,7 +64,13 @@
 - Перепроверить, что в сохранённых отчётах и `alternatives-parity-report.md` отсутствуют секреты (`XAUTHORITY` cookie, токены из `cmdline`).
 
 ## Тестирование и критерии приёмки
-- [ ] Создан `scripts/compare-alternatives.sh` и добавлены цели `compare-alternatives` / `compare-alternatives-live` в `Makefile`.
-- [ ] Все парсеры вывода альтернатив внутри `scripts/compare-alternatives.sh` покрыты коротким self-test режимом (`--self-test` на эталонных текстовых фикстурах `xrestop`, `xlsclients`, `xwininfo`, `xprop`, `xdpyinfo`, `xrandr`, `lsof` — работает даже если сами утилиты не установлены!).
-- [ ] Проведён реальный запуск сравнения (включая проверку 5 гипотез из кода) и создан полный отчёт `docs/architecture/alternatives-parity-report.md` с точными цифрами, классификацией `MATCH`/`BUG`/`GAP-NOW`/`GAP-TRACKED`/`UNVERIFIED` и командами воспроизведения.
-- [ ] `shellcheck scripts/compare-alternatives.sh`, санитарная проверка отсутствия секретов и `./scripts/check.sh` проходят без ошибок.
+- [x] Создан `scripts/compare-alternatives.sh` и добавлены цели `compare-alternatives` / `compare-alternatives-live` в `Makefile`.
+- [x] Все парсеры вывода альтернатив внутри `scripts/compare-alternatives.sh` покрыты коротким self-test режимом (`--self-test` на эталонных текстовых фикстурах `xrestop`, `xlsclients`, `xwininfo`, `xprop`, `xdpyinfo`, `xrandr`, `lsof` — работает даже если сами утилиты не установлены!).
+- [x] Проведён реальный запуск сравнения (включая проверку 5 гипотез из кода) и создан полный отчёт `docs/architecture/alternatives-parity-report.md` с точными цифрами, классификацией `MATCH`/`BUG`/`GAP-NOW`/`GAP-TRACKED`/`UNVERIFIED` и командами воспроизведения.
+- [x] `shellcheck scripts/compare-alternatives.sh`, санитарная проверка отсутствия секретов и `./scripts/check.sh` проходят без ошибок.
+
+## Итоги выполнения
+- Создан [scripts/compare-alternatives.sh](../../../scripts/compare-alternatives.sh) (Bash + Python 3 stdlib): режимы `--xvfb`, `--live`, `--tool`, `--json`, `--save-report`, `--strict`, `--self-test`, поддержка `NO_COLOR`/`--ascii`, автоматическая санитизация секретов.
+- Добавлены цели `compare-alternatives` и `compare-alternatives-live` в `Makefile`.
+- Выполнены прогоны `--self-test` (9/9), `--xvfb` (`MATCH=7 | DIFF=0 | GAP=0 | SKIP=7 | ERROR=0`) и `--live` (`MATCH=6 | DIFF=0 | GAP=1 | SKIP=7 | ERROR=0`).
+- Подготовлен [docs/architecture/alternatives-parity-report.md](../../architecture/alternatives-parity-report.md): подтверждён реальный `BUG-01` (ложная классификация `Xvfb` как `XWayland` в `crates/core/src/backend.rs:1426-1452`), а также `GAP-01`..`GAP-03` для задачи `032`.
