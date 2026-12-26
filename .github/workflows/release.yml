@@ -222,6 +222,7 @@ jobs:
       - name: Two-phase draft-to-publish release
         env:
           GH_TOKEN: ${{ github.token }}
+          GH_REPO: ${{ github.repository }}
           VERSION: ${{ needs.prepare.outputs.version }}
           TAG: ${{ needs.prepare.outputs.tag }}
           SHA: ${{ github.sha }}
