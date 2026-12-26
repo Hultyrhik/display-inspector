@@ -25,8 +25,8 @@ If a task is specified (e.g., `/complete 006`), execute that task.
      - If the user explicitly requested a *different* task while unfinished state exists, inform the user and confirm before overwriting `.agents/tmp/complete-state.md`.
 2. **Pick Next Priority Task (when no state exists):**
    - Read `docs/plan/README.md` under `Предстоящие задачи (Coming Tasks)`.
-   - Select the single highest-priority uncompleted (`Not finished`) task: `Критический` > `Высокий` > `Средний`, breaking ties by lowest task number (`№`) and respecting dependencies.
-   - Read the corresponding task specification in `docs/plan/items/item-*.md`.
+   - Select the single highest-priority uncompleted (`Not finished`) task: `Критический` > `Высокий` > `Средний`, breaking ties by lowest task number (`№`) **whose listed `Зависимости` (dependencies) are all `Finished`**.
+   - Read the corresponding task specification in `docs/plan/items/item-*.md` (and `docs/architecture/` once Task `002` is finished, so every implementation follows the project ADRs).
 3. **Initialize State File:**
    - Before making any edits or running builds/tests, create `.agents/tmp/complete-state.md` using the template below.
 
@@ -83,10 +83,12 @@ If you encounter an error you cannot resolve after a focused debugging attempt, 
 
 ## 4. Completion & Cleanup
 Only when the task is 100% finished and all relevant checks/tests pass:
-1. **Run Full Pre-Commit Quality Checks (Mandatory):** Before declaring the task complete, run the repository's full quality check suite so `git commit` pre-commit hooks will not fail:
-   - Run `.venv/bin/python src/scripts/check_runner.py --mode check --fail-fast` (covers `git-hooks`, `ruff-check`, `ruff-format`, `pyright`, and unit tests).
-   - If you modified YAML/TOML/JSON or text files, also verify formatting/whitespace/EOF (`end-of-file-fixer`, `trailing-whitespace`, or `pre-commit run --files <modified_files>` if available).
-   - Never skip `pyright` or `ruff format --check` after editing Python code or tests.
+1. **Run Full Pre-Commit Quality Checks (Mandatory):** Before declaring the task complete, run the repository's full quality check suite so `git commit` pre-commit hooks and CI will not fail:
+   - If `./scripts/check.sh` exists (Task `003`+): run `./scripts/check.sh` (covers `cargo fmt --all -- --check`, `cargo clippy --all-targets --all-features -- -D warnings`, `cargo test --all-targets --all-features`, shell/config linters, and doc/link checks).
+   - If `Cargo.toml` exists but `./scripts/check.sh` is still being created in Task `003`: run `cargo fmt --all -- --check && cargo clippy --all-targets --all-features -- -D warnings && cargo test --all-targets --all-features`.
+   - Before Task `003` (documentation-only tasks such as Task `002`): verify all relative Markdown links resolve on disk, no trailing whitespace exists, and every file ends with a single newline.
+   - If `pre-commit` is installed and `.pre-commit-config.yaml` exists, also run `pre-commit run --all-files`.
+   - Never skip `cargo fmt --check`, `cargo clippy`, or `cargo test` after editing Rust code or tests.
 2. Save any lasting architectural notes, decisions, or verification results into the task's doc in `docs/plan/items/item-*.md`.
 3. Update `docs/plan/README.md`: change the task's status to `Finished` and move its row from `Предстоящие задачи (Coming Tasks)` to `Выполненные задачи (Finished Tasks)`.
 4. Delete `.agents/tmp/notes-*.md` and `.agents/tmp/complete-state.md`.

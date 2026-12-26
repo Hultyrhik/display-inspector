@@ -1,57 +1,56 @@
-# Задача 008: [CI/CD / Упаковка] GitHub Actions: автоверсия `0.1+`, сборка `.deb` и source-архива, публикация Release
+# Задача 008: [CI/CD / Упаковка] GitHub Actions: автоверсия `0.1+`, универсальный `.deb` (`glibc <= 2.28`, `-Zxz`), матрица ОС и атомарный Release
 
 - **Приоритет:** Критический
 - **Статус:** Not finished
-- **Зависимости:** `003`, `006`, `007`
+- **Зависимости:** `003`, `006`, `007`, `010`
 
 ## Цель
-Настроить полностью автоматический CI/CD-конвейер на GitHub Actions, который при каждом `push` в основную ветку выполняет все проверки и тесты, автоматически присваивает новую версию начиная с **`0.1`** (инкрементируя **только минорную часть на `+1`**: `0.1`, `0.2`, `0.3`, …, `0.10`, …), собирает `.deb`-пакет(ы), совместимые с **Astra Linux 1.7, Astra Linux 1.8, Ubuntu 24.04 и Ubuntu 26.04**, формирует архив исходного кода и публикует все артефакты на странице **GitHub Releases** репозитория.
+Построить надёжный, воспроизводимый и защищённый от полусобранных релизов CI/CD-конвейер на GitHub Actions, который при каждом `push` в основную ветку прогоняет полный набор проверок (включая E2E-тест утечек `demo-leak` под `Xvfb`), автоматически присваивает следующую версию **`0.1`, `0.2`, `0.3`, …, `0.10`, …** (инкрементируя **только минорный номер на `+1`**), собирает универсальный `.deb`-пакет, реально устанавливающийся и работающий на **Astra Linux 1.7, Astra Linux 1.8, Ubuntu 24.04 и Ubuntu 26.04**, формирует архив исходников с `SHA256SUMS` и атомарно публикует релиз в **GitHub Releases**.
 
 ## Требования
 
-### 1. Схема автоматического версионирования (строго по требованиям)
-- Стартовая версия: **`0.1`** (тег `v0.1`, в `Cargo.toml` технический SemVer `0.1.0` для совместимости с Cargo, а в отображаемой версии релиза, имени `.deb`-пакета и архива — `0.1`, `0.2`, `0.3`, … — либо чётко согласованное отображение, зафиксированное в `docs/architecture/`).
-- На каждый `push` в `main`:
-  - вычисляется последняя выпущенная версия из Git-тегов `v0.<N>` (если тегов ещё нет → `0.1`, иначе → `0.<N+1>`);
-  - **инкрементируется только минорный номер на `+1`** (мажор всегда `0`, патч не используется для инкремента);
-  - защита от бесконечного цикла CI: не создавать повторных коммитов-триггеров (либо создавать только аннотированный тег `v0.<N>` без пуша коммита обратно в `main`, а версию инжектить в сборку `.deb` / бинарника на лету — максимально чисто и надёжно!).
+### 1. Чистая и идемпотентная схема версионирования (`0.1` → `0.2` → `0.3` …)
+- Стартовая версия: **`0.1`** (Git-тег `v0.1`), далее строго `0.<N+1>` по максимальному существующему тегу `v0.<N>` (`v0.9` → `v0.10`).
+- **Инжект версии без обратных коммитов в `main`:**
+  - передавать вычисленную версию `0.<N>` при сборке через переменную окружения `DISPLAY_INSPECTOR_VERSION=0.<N>` и в `DEBIAN/control` (`Version: 0.<N>`), чтобы `display-inspector --version`, заголовок GUI, шапка экспортируемых `.txt` и `dpkg -s display-inspector` показывали **идентичную версию `0.<N>`** без создания лишних коммитов и бесконечных циклов CI!
+- Настроить `concurrency` для сериализации релизных запусков при быстрых последовательных `push`, поддержку ручного перезапуска через `workflow_dispatch` и опциональную защиту от случайного релиза при аварийной правке с меткой `[skip release]` в сообщении коммита (по умолчанию релиз выпускается на каждый `push` в `main`).
 
-### 2. Сборка `.deb`-пакета и совместимость с 4 ОС
-- Поддерживаемые целевые ОС:
-  - **Astra Linux 1.7** (`glibc` ~2.28, Debian 10 Buster base);
-  - **Astra Linux 1.8** (`glibc` ~2.36, Debian 12 Bookworm base);
-  - **Ubuntu 24.04 LTS** (`glibc` 2.39);
-  - **Ubuntu 26.04 LTS** (`glibc` 2.40+).
-- Реализовать стратегию сборки, зафиксированную в `docs/architecture/risks-and-packaging.md` (задача `002`), чтобы бинарник в `.deb` **реально запускался** на всех 4 ОС без ошибок вида `GLIBC_2.34 not found`:
-  - например, сборка бинарника в контейнере с базовой версией `glibc` <= 2.28 (Debian 10 / совместимый sysroot или `cargo-zigbuild` с `--target x86_64-unknown-linux-gnu.2.28`), либо матричная сборка `.deb` с чётким именованием, если зависимости GUI требуют разделения;
-  - проверка `objdump -T` / `readelf -V` / `ldd` в CI, автоматически проверяющая максимальную требуемую версию символов `GLIBC_*` (CI должен **падать**, если случайно затянулась версия `GLIBC > 2.28` для универсального пакета!).
-- Содержимое `.deb`-пакета (`debian/` или `cargo-deb`):
-  - `/usr/bin/display-inspector` (единый бинарник CLI + GUI);
-  - `/usr/share/applications/display-inspector.desktop`;
-  - `/usr/share/icons/hicolor/scalable/apps/display-inspector.svg`;
-  - `/usr/share/doc/display-inspector/README.md` и `copyright` (`LICENSE`);
-  - корректные поля `Package`, `Version`, `Architecture: amd64`, `Maintainer`, `Depends` (минимальные, валидные для всех 4 ОС), `Description`.
-- Smoke-проверка `.deb` в CI:
-  - `dpkg-deb --info` и `dpkg-deb --contents`;
-  - тестовая установка `dpkg -i` + запуск `display-inspector --version` и `display-inspector --help` (в контейнерах целевых базовых систем Debian 10/12, Ubuntu 24.04 и при доступности Ubuntu 26.04!).
+### 2. Универсальный `.deb`-пакет с защитой от ловушек Astra Linux 1.7 (`glibc 2.28` и сжатие `xz`)
+- **КРИТИЧЕСКОЕ ТРЕБОВАНИЕ №1 — Сжатие `xz` (`dpkg-deb --root-owner-group -Zxz`):**
+  - современные Ubuntu 24.04 / 26.04 по умолчанию пакуют `.deb` алгоритмом `zstd` (`data.tar.zst`), который **не поддерживается `dpkg` 1.19 в Astra Linux 1.7**! Скрипт упаковки обязан явно указывать **`-Zxz`** и `--root-owner-group` (права `0:0` без `sudo`/`fakeroot`), а CI обязан проверять через `ar t *.deb`, что внутри архива лежат `control.tar.xz` и `data.tar.xz` (и падать при обнаружении `.zst`!).
+- **КРИТИЧЕСКОЕ ТРЕБОВАНИЕ №2 — Автоматический гейт `GLIBC <= 2.28` и `DT_NEEDED`:**
+  - сборка бинарника выполняется в совместимом окружении `glibc <= 2.28` (контейнер Debian 10 Buster / `cargo-zigbuild --target x86_64-unknown-linux-gnu.2.28` согласно ADR из `002`);
+  - автоматический скрипт проверки ELF (`scripts/verify-binary-abi.sh`) в CI проверяет `objdump -T` / `readelf -V` и `readelf -d`: сборка **немедленно падает**, если обнаружен хотя бы один символ `GLIBC_2.29+` или запрещённая прямая зависимость `DT_NEEDED` от `libgtk` / `libX11` / `libwayland-client` / `libGL`!
+- **Переносимость упаковки по архитектуре (`DEB_ARCH`):**
+  - скрипт сборки `.deb` (`scripts/build-deb.sh`) автоматически определяет целевую архитектуру (`amd64`, `arm64`, `e2k` и др. через `dpkg --print-architecture` или переменную `DEB_ARCH`), чтобы пакет собирался одной командой `make deb` на любой платформе.
+- **Полный состав `.deb`-пакета по стандартам Debian Policy:**
+  - `/usr/bin/display-inspector` (`0755`, единый бинарник CLI + GUI);
+  - `/usr/share/applications/display-inspector.desktop` (`0644`);
+  - `/usr/share/icons/hicolor/scalable/apps/display-inspector.svg` (`0644`);
+  - `/usr/share/metainfo/io.github.display_inspector.metainfo.xml` (`0644`);
+  - `/usr/share/man/man1/display-inspector.1.gz` (`0644`, автосгенерированная `man`-страница из `006`);
+  - автодополнения оболочек (`/usr/share/bash-completion/completions/display-inspector`, `zsh`, `fish`);
+  - `/usr/share/doc/display-inspector/README.md`, `copyright` (`LICENSE`) и сжатый `changelog.Debian.gz`;
+  - аккуратные поля `DEBIAN/control` (`Depends: libc6 (>= 2.28)` и `Recommends` для шрифтов/GL без жёстких пакетных имён, различающихся между Astra 1.7 и Ubuntu 26.04!) + проверка пакета через `lintian` (или строгий скрипт структурной валидации).
 
-### 3. Архив исходного кода (Source Archive)
-- На каждый релиз формировать чистый воспроизводимый архив исходного кода `display-inspector-0.<N>-src.tar.gz` (через `git archive` с корректным префиксом каталога `display-inspector-0.<N>/`, без `.git` и `target/`).
-- Формировать файл контрольных сумм `SHA256SUMS` для всех артефактов релиза (`.deb` + source `.tar.gz`).
+### 3. Мульти-контейнерная матрица проверки установки на целевых ОС в CI
+Перед публикацией релиза собранный `.deb` проходит автоматический smoke-тест `dpkg -i` + `display-inspector --version` + `display-inspector --help` в контейнерах, моделирующих все 4 целевые базы:
+- `debian:10` (ABI-эквивалент **Astra Linux 1.7**: `glibc 2.28` + `dpkg 1.19` без `zstd`!);
+- `debian:12` (ABI-эквивалент **Astra Linux 1.8**: `glibc 2.36`);
+- `ubuntu:24.04` (**Ubuntu 24.04 LTS**: `glibc 2.39`);
+- `ubuntu:26.04` / `ubuntu:rolling` (или текущий `ubuntu:devel` / `26.04` — **Ubuntu 26.04 LTS**: `glibc 2.40+`);
+- плюс E2E-тест под `Xvfb`: запуск `display-inspector demo-leak --resource cursor --retain-after-exit` и проверка обнаружения утечки!
 
-### 4. Публикация в GitHub Releases
-- Workflow `.github/workflows/release.yml` (на `push` в `main`) и `.github/workflows/ci.yml` (на `pull_request` и `push`):
-  - **CI workflow**: кэширование Cargo, запуск `./scripts/check.sh` (fmt, clippy, unit-тесты, pre-commit проверки), интеграционный тест утечки курсора под `Xvfb`.
-  - **Release workflow**: запускается после успешных проверок, вычисляет следующую версию `0.<N>`, собирает `.deb` и source-архив, проверяет `GLIBC` и `dpkg -i`, создаёт тег `v0.<N>` и публикует **GitHub Release** (`softprops/action-gh-release` или `gh release create`) с прикреплёнными:
-    - `display-inspector_0.<N>_amd64.deb` (и дополнительные пакеты при матричной стратегии);
-    - `display-inspector-0.<N>-src.tar.gz`;
-    - `SHA256SUMS`;
-    - автоматически сгенерированным списком изменений и инструкцией установки в описании релиза.
-- Указать минимально необходимые `permissions: contents: write` для release-джобы и `concurrency` для предотвращения гонок номеров версий при быстрых последовательных `push`!
+### 4. Воспроизводимый архив исходного кода и атомарная публикация Release
+- Формирование чистого архива исходного кода `display-inspector-0.<N>-src.tar.gz` (`git archive --prefix=display-inspector-0.<N>/`) и файла `SHA256SUMS` (для `.deb` и `.tar.gz`).
+- Разделение workflow:
+  - `.github/workflows/ci.yml` (на `pull_request` и `push`): кэширование Cargo, `./scripts/check.sh`, E2E-тест `demo-leak` под `Xvfb`, тестовая сборка и ABI/xz-проверка `.deb`;
+  - `.github/workflows/release.yml` (на `push` в `main`): **атомарная двухфазная публикация** — сначала создание релиза в статусе **`draft: true`**, загрузка всех артефактов (`display-inspector_0.<N>_amd64.deb`, `display-inspector-0.<N>-src.tar.gz`, `SHA256SUMS`), проверка их целостности и только затем публикация тега `v0.<N>` и перевод релиза в `draft: false` (пользователи никогда не увидят пустой или недозагруженный релиз!).
+- Минимальные права токена (`permissions: contents: write` только на шаге публикации) и привязка версий GitHub Actions.
 
 ## Тестирование и критерии приёмки
-- [ ] Созданы валидные `.github/workflows/ci.yml` и `.github/workflows/release.yml` (проверены линтером YAML и логикой скриптов).
-- [ ] Локальный скрипт/цель `Makefile` позволяет собрать `.deb` и `src.tar.gz` локально для отладки упаковки (`make deb`, `make src-archive`).
-- [ ] Реализован и протестирован скрипт расчёта версии (unit/shell-тесты: нет тегов → `0.1`, `v0.1` → `0.2`, `v0.9` → `0.10`, устойчивость к сторонним тегам).
-- [ ] Проверка максимальной требуемой версии `GLIBC` и smoke-проверка `.deb` (`dpkg-deb --info`, `dpkg-deb --contents`) работают локально и встроены в CI.
+- [ ] Созданы и провалидированы `.github/workflows/ci.yml`, `.github/workflows/release.yml`, `scripts/next-version.sh`, `scripts/build-deb.sh`, `scripts/verify-binary-abi.sh`.
+- [ ] Автотесты `scripts/next-version.sh` подтверждают переходы: нет тегов → `0.1`, `v0.1` → `0.2`, `v0.9` → `0.10`, игнорирование посторонних тегов.
+- [ ] Локальные команды `make deb` и `make src-archive` собирают валидный `.deb` (со сжатием `xz`, man-страницей, completions, `.desktop`, `.svg`) и source-архив + `SHA256SUMS`.
+- [ ] Скрипт `scripts/verify-binary-abi.sh` проверяет `ar t` (только `.xz`), `DT_NEEDED` и максимальную версию `GLIBC`.
 - [ ] Все проверки `./scripts/check.sh` проходят без ошибок.
