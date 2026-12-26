@@ -171,7 +171,7 @@ jobs:
           if grep -qs '^path-exclude=/usr/share/man/\*' /etc/dpkg/dpkg.cfg.d/*; then
             echo "Skipping installed manpage check (excluded by container dpkg.cfg.d); verifying inside .deb"
             DEB_CONTENTS="$(dpkg-deb -c "$DEB")"
-            grep -qF 'usr/share/man/man1/display-inspector.1.gz' <<< "$DEB_CONTENTS"
+            printf '%s\n' "$DEB_CONTENTS" | grep -qF 'usr/share/man/man1/display-inspector.1.gz'
           else
             test -f /usr/share/man/man1/display-inspector.1.gz
           fi
