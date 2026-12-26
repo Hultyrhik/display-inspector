@@ -8,6 +8,7 @@
 //! - Dedicated background polling thread keeping all X11/`/proc` I/O off the UI thread.
 //! - Embedded Cyrillic fallback font plus system font discovery (zero tofu boxes `□□□`).
 
+pub mod chrome;
 pub mod fonts;
 pub mod plot;
 pub mod preflight;
@@ -118,10 +119,12 @@ fn launch_eframe(
     let init_scale = effective_egui_zoom(DEFAULT_ZOOM_FACTOR);
     let init_inner = compute_default_window_size_px(init_scale);
     let init_min_inner = compute_min_window_size_px(init_scale);
+    let native_decorations = chrome::use_native_decorations();
     let options = eframe::NativeOptions {
         viewport: egui::ViewportBuilder::default()
             .with_title(format!("display-inspector v{}", app_version()))
             .with_app_id("display-inspector")
+            .with_decorations(native_decorations)
             .with_inner_size(init_inner)
             .with_min_inner_size(init_min_inner),
         hardware_acceleration: eframe::HardwareAcceleration::Preferred,
@@ -389,6 +392,48 @@ impl eframe::App for GuiApp {
         self.vm.layout_diag.pixels_per_point = ctx.pixels_per_point();
 
         let pal = Palette::for_theme(self.vm.theme);
+        let native_decorations = chrome::use_native_decorations();
+        let maximized = ctx.input(|i| i.viewport().maximized.unwrap_or(false));
+        self.vm.layout_diag.chrome_mode = if native_decorations {
+            "native"
+        } else {
+            "custom"
+        };
+        let mut frame_overlaps = 0usize;
+
+        // Custom window title bar (with crisp vector `—`, `□`/`❐`, `×` and tooltips).
+        if !native_decorations {
+            chrome::handle_window_resize_and_border(ctx, pal, maximized);
+            let active_disp = self.vm.active_display_spec.as_deref().unwrap_or(":0");
+            let server_badge = self
+                .vm
+                .system_profile
+                .as_ref()
+                .map(|p| p.pipeline.primary_method.badge(self.vm.lang))
+                .or_else(|| {
+                    self.vm
+                        .discovered_displays
+                        .iter()
+                        .find(|d| d.display == active_disp)
+                        .map(|d| d.server_kind.short_badge())
+                })
+                .unwrap_or("X11");
+            egui::TopBottomPanel::top("window_title_bar")
+                .exact_height(chrome::TITLE_BAR_HEIGHT_PT)
+                .frame(Frame::NONE)
+                .show(ctx, |ui| {
+                    let metrics = chrome::draw_window_title_bar(
+                        ui,
+                        self.vm.lang,
+                        app_version(),
+                        active_disp,
+                        server_badge,
+                        maximized,
+                        pal,
+                    );
+                    frame_overlaps += metrics.overlap_count();
+                });
+        }
 
         // Top persistent tab bar.
         egui::TopBottomPanel::top("top_tab_bar")
@@ -396,10 +441,12 @@ impl eframe::App for GuiApp {
             .show(ctx, |ui| {
                 ui.add_space(5.0);
                 if let Ok(guard) = self.worker.shared().lock() {
-                    draw_top_tab_bar(ui, &mut self.vm, &guard, pal, &mut actions);
+                    let top_metrics = draw_top_tab_bar(ui, &mut self.vm, &guard, pal, &mut actions);
+                    frame_overlaps += top_metrics.overlap_count();
                 }
                 ui.add_space(4.0);
             });
+        self.vm.layout_diag.overlap_count = frame_overlaps;
 
         // Optional toast bar for export confirmations / errors.
         if let Some(toast) = self.vm.toast.clone() {

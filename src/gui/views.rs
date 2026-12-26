@@ -9,10 +9,11 @@ use display_inspector_core::{
     TextKey, WatchState, XidSpaceInfo, CLIENT_XID_CRITICAL_PCT, CLIENT_XID_WARNING_PCT,
     DEFAULT_MAX_RECORDS,
 };
-use egui::{Align, Color32, CornerRadius, Frame, Layout, RichText, ScrollArea, Stroke, Ui};
+use egui::{Color32, CornerRadius, Frame, Rect, RichText, ScrollArea, Stroke, Ui};
 
 use super::fonts::format_zoom_percent;
 use super::plot::{draw_multi_series_plot, PlotCache};
+use super::table::{draw_split_bar, rects_overlap, SplitBarMode};
 use super::theme::{Palette, ThemeMode};
 use super::viewmodel::{
     format_uptime_compact, AppWatchSubTab, ChartSeriesKey, GuiViewModel, LayoutDiagnostics,
@@ -28,6 +29,29 @@ pub struct ViewActions {
     pub open_visual_leaks: bool,
 }
 
+/// Measured widget rectangles produced by [`draw_top_tab_bar`] for overlap telemetry and tests.
+#[derive(Debug, Clone, Default)]
+pub struct TopBarMetrics {
+    pub items: Vec<(&'static str, Rect)>,
+    pub mode: Option<SplitBarMode>,
+}
+
+impl TopBarMetrics {
+    /// Returns the number of pairwise overlaps among measured top bar controls.
+    #[must_use]
+    pub fn overlap_count(&self) -> usize {
+        let mut overlaps = 0usize;
+        for i in 0..self.items.len() {
+            for j in (i + 1)..self.items.len() {
+                if rects_overlap(self.items[i].1, self.items[j].1, 0.5) {
+                    overlaps += 1;
+                }
+            }
+        }
+        overlaps
+    }
+}
+
 /// Renders the persistent top navigation bar with first-class tabs (`Applications` & `System & Display`).
 pub fn draw_top_tab_bar(
     ui: &mut Ui,
@@ -35,7 +59,7 @@ pub fn draw_top_tab_bar(
     state: &SharedGuiState,
     pal: Palette,
     actions: &mut ViewActions,
-) {
+) -> TopBarMetrics {
     let (client_count, leak_count) = match state.list_snapshot.as_ref() {
         Some(snap) => {
             let leaks = snap
@@ -62,99 +86,123 @@ pub fn draw_top_tab_bar(
     let (apps_label, sys_label) = match vm.lang {
         Language::Ru => (
             if leak_count > 0 {
-                format!("Приложения  ({client_count} · !{leak_count})")
+                format!("Приложения ({client_count} · !{leak_count})")
             } else {
-                format!("Приложения  ({client_count})")
+                format!("Приложения ({client_count})")
             },
-            format!("Система и дисплей  ({method_badge} · {monitors_badge})"),
+            format!("Система и дисплей ({method_badge} · {monitors_badge})"),
         ),
         Language::En => (
             if leak_count > 0 {
-                format!("Applications  ({client_count} · !{leak_count})")
+                format!("Applications ({client_count} · !{leak_count})")
             } else {
-                format!("Applications  ({client_count})")
+                format!("Applications ({client_count})")
             },
-            format!("System & Display  ({method_badge} · {monitors_badge})"),
+            format!("System & Display ({method_badge} · {monitors_badge})"),
         ),
     };
 
-    ui.horizontal_wrapped(|ui| {
-        ui.spacing_mut().item_spacing.x = 8.0;
+    let mut metrics = TopBarMetrics::default();
+    let mut left_items: Vec<(&'static str, Rect)> = Vec::with_capacity(2);
+    let mut right_items: Vec<(&'static str, Rect)> = Vec::with_capacity(7);
+    let mut clicked_tab: Option<TopTab> = None;
+    let mut toggle_theme = false;
+    let mut zoom_delta: f32 = 0.0;
+    let mut do_zoom_reset = false;
+    let mut toggle_debug = false;
+    let mut rescan_displays = false;
+    let mut requested_switch: Option<String> = None;
 
-        let apps_active = vm.active_tab == TopTab::Applications;
-        if ui
-            .selectable_label(apps_active, RichText::new(apps_label).strong())
-            .on_hover_text("Ctrl+1 / Alt+1")
-            .clicked()
-        {
-            vm.switch_tab(TopTab::Applications);
-        }
+    let lang = vm.lang;
+    let active_tab = vm.active_tab;
+    let theme = vm.theme;
+    let zoom_factor = vm.zoom_factor;
+    let worker_busy = vm.worker_busy;
+    let show_debug_drawer = vm.show_debug_drawer;
+    let active_label = vm.active_display_spec.as_deref().unwrap_or(":0").to_owned();
+    let active_badge = vm
+        .discovered_displays
+        .iter()
+        .find(|d| d.display == active_label)
+        .map(|d| d.server_kind.short_badge())
+        .unwrap_or("X11");
+    let displays = vm.discovered_displays.clone();
+    let has_history = !state.history.is_empty();
 
-        let sys_active = vm.active_tab == TopTab::SystemDisplay;
-        if ui
-            .selectable_label(sys_active, RichText::new(sys_label).strong())
-            .on_hover_text("Ctrl+2 / Alt+2")
-            .clicked()
-        {
-            vm.switch_tab(TopTab::SystemDisplay);
-            if vm.system_profile.is_none() && !vm.worker_busy {
-                actions.commands.push(WorkerCommand::RefreshSystemProfile);
-            }
-        }
-
-        ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
-            let debug_lbl = t(vm.lang, TextKey::DebugPanelTitle);
-            if ui
-                .selectable_label(vm.show_debug_drawer, debug_lbl)
-                .clicked()
-            {
-                vm.show_debug_drawer = !vm.show_debug_drawer;
-            }
-
-            // Contiguous zoom button group (`[-]` `[100%]` `[+]`) in right-to-left order.
-            let reset_tip = match vm.lang {
-                Language::Ru => "Сбросить масштаб к 100% (Ctrl+0)",
-                Language::En => "Reset zoom to 100% (Ctrl+0)",
+    let mode = draw_split_bar(
+        ui,
+        "top_tab_bar_split",
+        10.0,
+        |ui| {
+            let apps_active = active_tab == TopTab::Applications;
+            let apps_tip = match lang {
+                Language::Ru => "Список приложений и ресурсов (Ctrl+1 / Alt+1)",
+                Language::En => "Applications & resources list (Ctrl+1 / Alt+1)",
             };
-            if ui.small_button("+").on_hover_text("Ctrl++").clicked() {
-                vm.zoom_step(1.0);
-            }
-            if ui
-                .small_button(format_zoom_percent(vm.zoom_factor))
-                .on_hover_text(reset_tip)
-                .clicked()
-            {
-                vm.zoom_reset();
-            }
-            if ui.small_button("-").on_hover_text("Ctrl+-").clicked() {
-                vm.zoom_step(-1.0);
+            let apps_resp = ui
+                .selectable_label(apps_active, RichText::new(&apps_label).strong())
+                .on_hover_text(apps_tip);
+            left_items.push(("tab_applications", apps_resp.rect));
+            if apps_resp.clicked() {
+                clicked_tab = Some(TopTab::Applications);
             }
 
-            // Multi-display selector dropdown kept cleanly separate from zoom controls.
-            let active_label = vm.active_display_spec.as_deref().unwrap_or(":0");
-            let active_badge = vm
-                .discovered_displays
-                .iter()
-                .find(|d| d.display == active_label)
-                .map(|d| d.server_kind.short_badge())
-                .unwrap_or("X11");
-            let has_history = !state.history.is_empty();
-            egui::ComboBox::from_id_salt("top_display_switcher")
+            let sys_active = active_tab == TopTab::SystemDisplay;
+            let sys_tip = match lang {
+                Language::Ru => "Профиль ОС, стека вывода и источников (Ctrl+2 / Alt+2)",
+                Language::En => "OS, display pipeline & sources profile (Ctrl+2 / Alt+2)",
+            };
+            let sys_resp = ui
+                .selectable_label(sys_active, RichText::new(&sys_label).strong())
+                .on_hover_text(sys_tip);
+            left_items.push(("tab_system_display", sys_resp.rect));
+            if sys_resp.clicked() {
+                clicked_tab = Some(TopTab::SystemDisplay);
+            }
+        },
+        |ui| {
+            // Natural left-to-right order: [Polling…] [Theme] [Display] [-] [100%] [+] [Debug Info].
+            if worker_busy {
+                let busy_lbl = match lang {
+                    Language::Ru => "● Опрос…",
+                    Language::En => "● Polling…",
+                };
+                let busy_resp = ui.colored_label(pal.accent, busy_lbl);
+                right_items.push(("status_polling", busy_resp.rect));
+            }
+
+            let (theme_lbl, theme_tip) = match (lang, theme) {
+                (Language::Ru, ThemeMode::Dark) => ("Светлая", "Переключить на светлую тему"),
+                (Language::Ru, ThemeMode::Light) => ("Тёмная", "Переключить на тёмную тему"),
+                (Language::En, ThemeMode::Dark) => ("Light", "Switch to Light theme"),
+                (Language::En, ThemeMode::Light) => ("Dark", "Switch to Dark theme"),
+            };
+            let theme_resp = ui.button(theme_lbl).on_hover_text(theme_tip);
+            right_items.push(("btn_theme", theme_resp.rect));
+            if theme_resp.clicked() {
+                toggle_theme = true;
+            }
+
+            // Compact multi-display selector dropdown kept cleanly separate from zoom controls.
+            let display_tip = match lang {
+                Language::Ru => format!("Выбрать X11-дисплей (текущий: {active_label})"),
+                Language::En => format!("Switch X11 display (active: {active_label})"),
+            };
+            let combo_resp = egui::ComboBox::from_id_salt("top_display_switcher")
                 .selected_text(format!("{active_label} [{active_badge}]"))
-                .width(170.0)
+                .width(124.0)
                 .show_ui(ui, |ui| {
                     if ui
-                        .small_button(match vm.lang {
+                        .small_button(match lang {
                             Language::Ru => "Обновить список дисплеев",
                             Language::En => "Rescan displays",
                         })
                         .clicked()
                     {
-                        vm.discovered_displays = display_inspector_core::discover_displays();
+                        rescan_displays = true;
                     }
                     ui.separator();
-                    let displays = vm.discovered_displays.clone();
-                    for d in displays {
+                    for d in &displays {
                         let perm_tag = match d.availability {
                             display_inspector_core::DisplayAvailability::PermissionDenied => {
                                 " [locked]"
@@ -168,8 +216,7 @@ pub fn draw_top_tab_bar(
                         };
                         let label =
                             format!("{} [{}]{perm_tag}", d.display, d.server_kind.short_badge());
-                        let is_selected =
-                            vm.active_display_spec.as_deref() == Some(d.display.as_str());
+                        let is_selected = active_label == d.display;
                         let selectable = d.is_x11()
                             && d.availability
                                 != display_inspector_core::DisplayAvailability::PermissionDenied;
@@ -183,32 +230,100 @@ pub fn draw_top_tab_bar(
                             resp
                         };
                         if resp.clicked() && !is_selected {
-                            if has_history {
-                                vm.pending_display_switch = Some(d.display);
-                            } else {
-                                actions
-                                    .commands
-                                    .push(WorkerCommand::SwitchDisplay { display: d.display });
-                            }
+                            requested_switch = Some(d.display.clone());
                         }
                     }
                 });
+            let combo_rect = combo_resp.response.rect;
+            let _ = combo_resp.response.on_hover_text(display_tip);
+            right_items.push(("display_selector", combo_rect));
 
-            let theme_lbl = match (vm.lang, vm.theme) {
-                (Language::Ru, ThemeMode::Dark) => "Светлая",
-                (Language::Ru, ThemeMode::Light) => "Тёмная",
-                (Language::En, ThemeMode::Dark) => "Light",
-                (Language::En, ThemeMode::Light) => "Dark",
+            // Contiguous zoom button group (`[-]` `[100%]` `[+]`) in natural left-to-right order.
+            let minus_tip = match lang {
+                Language::Ru => "Уменьшить масштаб (Ctrl+-)",
+                Language::En => "Zoom out (Ctrl+-)",
             };
-            if ui.button(theme_lbl).clicked() {
-                vm.theme = vm.theme.toggled();
+            let reset_tip = match lang {
+                Language::Ru => "Сбросить масштаб к 100% (Ctrl+0)",
+                Language::En => "Reset zoom to 100% (Ctrl+0)",
+            };
+            let plus_tip = match lang {
+                Language::Ru => "Увеличить масштаб (Ctrl++)",
+                Language::En => "Zoom in (Ctrl++)",
+            };
+            let minus_resp = ui.small_button("-").on_hover_text(minus_tip);
+            right_items.push(("zoom_minus", minus_resp.rect));
+            if minus_resp.clicked() {
+                zoom_delta = -1.0;
             }
 
-            if vm.worker_busy {
-                ui.colored_label(pal.accent, "● Polling…");
+            let reset_resp = ui
+                .small_button(format_zoom_percent(zoom_factor))
+                .on_hover_text(reset_tip);
+            right_items.push(("zoom_reset", reset_resp.rect));
+            if reset_resp.clicked() {
+                do_zoom_reset = true;
             }
-        });
-    });
+
+            let plus_resp = ui.small_button("+").on_hover_text(plus_tip);
+            right_items.push(("zoom_plus", plus_resp.rect));
+            if plus_resp.clicked() {
+                zoom_delta = 1.0;
+            }
+
+            let debug_lbl = t(lang, TextKey::DebugPanelTitle);
+            let debug_tip = match lang {
+                Language::Ru => "Показать/скрыть панель отладки и диагностики вёрстки",
+                Language::En => "Toggle Debug & layout diagnostics drawer",
+            };
+            let debug_resp = ui
+                .selectable_label(show_debug_drawer, debug_lbl)
+                .on_hover_text(debug_tip);
+            right_items.push(("btn_debug", debug_resp.rect));
+            if debug_resp.clicked() {
+                toggle_debug = true;
+            }
+        },
+    );
+
+    if let Some(tab) = clicked_tab {
+        vm.switch_tab(tab);
+        if tab == TopTab::SystemDisplay && vm.system_profile.is_none() && !vm.worker_busy {
+            actions.commands.push(WorkerCommand::RefreshSystemProfile);
+        }
+    }
+    if toggle_theme {
+        vm.theme = vm.theme.toggled();
+    }
+    if zoom_delta.abs() > f32::EPSILON {
+        vm.zoom_step(zoom_delta);
+    }
+    if do_zoom_reset {
+        vm.zoom_reset();
+    }
+    if toggle_debug {
+        vm.show_debug_drawer = !vm.show_debug_drawer;
+    }
+    if rescan_displays {
+        vm.discovered_displays = display_inspector_core::discover_displays();
+    }
+    if let Some(target) = requested_switch {
+        if has_history {
+            vm.pending_display_switch = Some(target);
+        } else {
+            actions
+                .commands
+                .push(WorkerCommand::SwitchDisplay { display: target });
+        }
+    }
+
+    metrics.items.extend(left_items);
+    metrics.items.extend(right_items);
+    metrics.mode = Some(mode);
+    vm.layout_diag.header_mode = match mode {
+        SplitBarMode::SingleRow => "1-row",
+        SplitBarMode::TwoRows => "2-row",
+    };
 
     // Confirmation dialog when switching displays with non-empty history buffer.
     if let Some(target_display) = vm.pending_display_switch.clone() {
@@ -269,6 +384,8 @@ pub fn draw_top_tab_bar(
             vm.pending_display_switch = None;
         }
     }
+
+    metrics
 }
 
 /// Renders the `AppList` screen (strictly manual refresh only).
@@ -1504,24 +1621,33 @@ pub fn draw_system_display_view(
                     .corner_radius(CornerRadius::same(6))
                     .inner_margin(egui::Margin::same(10))
                     .show(ui, |ui| {
-                        ui.horizontal_wrapped(|ui| {
-                            let arrow = if is_expanded { "▼" } else { "▶" };
-                            if ui
-                                .button(
-                                    RichText::new(format!("{arrow}  {}", cat.title(lang)))
-                                        .strong()
-                                        .size(14.0),
-                                )
-                                .clicked()
-                            {
-                                vm.sys_display.toggle_category(cat);
-                            }
+                        let cat_split_id = format!("sys_cat_header_{cat:?}");
+                        let mut toggle_cat = false;
+                        let mut filter_cat = false;
+                        draw_split_bar(
+                            ui,
+                            &cat_split_id,
+                            10.0,
+                            |ui| {
+                                let arrow = if is_expanded { "▼" } else { "▶" };
+                                if ui
+                                    .button(
+                                        RichText::new(format!("{arrow}  {}", cat.title(lang)))
+                                            .strong()
+                                            .size(14.0),
+                                    )
+                                    .clicked()
+                                {
+                                    toggle_cat = true;
+                                }
 
-                            if !cat_badge.is_empty() {
-                                ui.label(RichText::new(cat_badge).small().color(pal.text_muted));
-                            }
-
-                            ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+                                if !cat_badge.is_empty() {
+                                    ui.label(
+                                        RichText::new(&cat_badge).small().color(pal.text_muted),
+                                    );
+                                }
+                            },
+                            |ui| {
                                 let src_lbl = match lang {
                                     Language::Ru => format!("Источники: {source_count}"),
                                     Language::En => format!("Sources: {source_count}"),
@@ -1539,10 +1665,16 @@ pub fn draw_system_display_view(
                                     .on_hover_text(hover)
                                     .clicked()
                                 {
-                                    vm.sys_display.toggle_category_source_filter(cat);
+                                    filter_cat = true;
                                 }
-                            });
-                        });
+                            },
+                        );
+                        if toggle_cat {
+                            vm.sys_display.toggle_category(cat);
+                        }
+                        if filter_cat {
+                            vm.sys_display.toggle_category_source_filter(cat);
+                        }
 
                         if is_expanded {
                             ui.add_space(6.0);
@@ -2464,15 +2596,20 @@ fn draw_system_debug_diagnostics(
         .corner_radius(CornerRadius::same(6))
         .inner_margin(egui::Margin::same(10))
         .show(ui, |ui| {
-            ui.horizontal_wrapped(|ui| {
-                ui.label(RichText::new(title).strong());
-                ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+            draw_split_bar(
+                ui,
+                "sys_debug_diag_header",
+                10.0,
+                |ui| {
+                    ui.label(RichText::new(title).strong());
+                },
+                |ui| {
                     let drawer_lbl = t(lang, TextKey::DebugPanelTitle);
                     if ui.small_button(drawer_lbl).clicked() {
                         *toggle_debug_drawer = true;
                     }
-                });
-            });
+                },
+            );
             ui.add_space(4.0);
             ui.horizontal_wrapped(|ui| {
                 draw_kpi_chip(
@@ -2598,12 +2735,17 @@ pub fn draw_debug_drawer(
                 ))
                 .strong(),
             );
+            let layout_color = if layout_diag.overlap_count > 0 {
+                pal.growing
+            } else {
+                pal.accent
+            };
             ui.add(
                 egui::Label::new(
                     RichText::new(layout_diag.format_debug_line())
                         .monospace()
                         .small()
-                        .color(pal.accent),
+                        .color(layout_color),
                 )
                 .wrap(),
             );
@@ -3050,5 +3192,131 @@ fn delta_color(delta: i64, pal: Palette) -> Color32 {
         pal.ok
     } else {
         pal.text_muted
+    }
+}
+
+#[cfg(test)]
+mod layout_tests {
+    use super::*;
+    use crate::gui::table::compute_min_window_size_pt;
+    use display_inspector_core::{PrimaryDisplayMethod, SessionMode, SystemDisplayProfile};
+
+    fn assert_rects_non_overlapping_and_contained(
+        screen_rect: Rect,
+        items: &[(&str, Rect)],
+        context: &str,
+    ) {
+        for &(name, rect) in items {
+            assert!(
+                rect.left() >= screen_rect.left() - 0.5
+                    && rect.right() <= screen_rect.right() + 0.5,
+                "{context}: widget `{name}` overflows horizontally: {rect:?} vs screen {screen_rect:?}"
+            );
+        }
+        for i in 0..items.len() {
+            for j in (i + 1)..items.len() {
+                let (na, ra) = items[i];
+                let (nb, rb) = items[j];
+                assert!(
+                    !rects_overlap(ra, rb, 0.5),
+                    "{context}: widgets `{na}` ({ra:?}) and `{nb}` ({rb:?}) overlap!"
+                );
+            }
+        }
+    }
+
+    #[test]
+    fn top_tab_bar_headless_has_zero_overlaps_and_proper_order() {
+        let min_w = compute_min_window_size_pt()[0];
+        let widths = [min_w, 720.0, 786.0, 1024.0, 1440.0];
+        let pal = Palette::for_theme(ThemeMode::Dark);
+
+        for lang in [Language::En, Language::Ru] {
+            for busy in [false, true] {
+                for width in widths {
+                    let mut vm = GuiViewModel::new(lang, false);
+                    vm.worker_busy = busy;
+                    let mut profile = SystemDisplayProfile::collect();
+                    profile.pipeline.primary_method = PrimaryDisplayMethod::WaylandWithXWayland;
+                    vm.system_profile = Some(profile);
+
+                    let state = SharedGuiState {
+                        mode: SessionMode::AppList,
+                        ..SharedGuiState::default()
+                    };
+
+                    let screen = Rect::from_min_max(egui::pos2(0.0, 0.0), egui::pos2(width, 600.0));
+                    let ctx = egui::Context::default();
+                    let mut last_metrics = TopBarMetrics::default();
+                    let mut actions = ViewActions::default();
+
+                    // Run 3 warmup frames so `draw_split_bar` temp measurements converge.
+                    for _ in 0..3 {
+                        let raw = egui::RawInput {
+                            screen_rect: Some(screen),
+                            ..Default::default()
+                        };
+                        let _ = ctx.run(raw, |ctx| {
+                            egui::TopBottomPanel::top("test_top_tab_bar").show(ctx, |ui| {
+                                last_metrics =
+                                    draw_top_tab_bar(ui, &mut vm, &state, pal, &mut actions);
+                            });
+                        });
+                    }
+
+                    let context = format!("width={width}, lang={lang:?}, busy={busy}");
+                    assert_rects_non_overlapping_and_contained(
+                        screen,
+                        &last_metrics.items,
+                        &context,
+                    );
+
+                    // Verify natural zoom group order: `-` < `100%` < `+`.
+                    let find_rect = |key: &str| {
+                        last_metrics
+                            .items
+                            .iter()
+                            .find(|(k, _)| *k == key)
+                            .map(|(_, r)| *r)
+                            .unwrap_or_else(|| panic!("{context}: missing `{key}`"))
+                    };
+                    let r_minus = find_rect("zoom_minus");
+                    let r_reset = find_rect("zoom_reset");
+                    let r_plus = find_rect("zoom_plus");
+                    assert!(
+                        r_minus.right() <= r_reset.left() + 0.5,
+                        "{context}: zoom_minus must be left of zoom_reset"
+                    );
+                    assert!(
+                        r_reset.right() <= r_plus.left() + 0.5,
+                        "{context}: zoom_reset must be left of zoom_plus"
+                    );
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn gui_sources_have_no_right_to_left_layout_calls() {
+        let needle = concat!("Layout::", "right_to_left");
+        let gui_dir = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("src/gui");
+        let mut offenders = Vec::new();
+        for entry in std::fs::read_dir(&gui_dir).expect("read src/gui directory") {
+            let entry = entry.expect("dir entry");
+            let path = entry.path();
+            if path.extension().and_then(|e| e.to_str()) != Some("rs") {
+                continue;
+            }
+            let content = std::fs::read_to_string(&path).expect("read gui source file");
+            for (idx, line) in content.lines().enumerate() {
+                if line.contains(needle) && !line.trim_start().starts_with("//") {
+                    offenders.push(format!("{}:{}", path.display(), idx + 1));
+                }
+            }
+        }
+        assert!(
+            offenders.is_empty(),
+            "forbidden {needle} found in src/gui: {offenders:?}"
+        );
     }
 }

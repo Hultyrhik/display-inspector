@@ -1,7 +1,7 @@
 # Задача 036: [GUI / Окно и шапка] Кастомная панель заголовка (кнопка закрытия «×» + hover-подсказки), устранение перекрытия элементов шапки и автотесты на отсутствие наложений
 
 - **Приоритет:** Наивысший
-- **Статус:** Not finished
+- **Статус:** Finished
 - **Зависимости:** `035`
 
 ## Цель
@@ -71,9 +71,18 @@
   - Отображать `chrome=custom | header_mode=1-row/2-row | overlaps=0` в `draw_debug_drawer` (с подсветкой предупреждением, если `overlaps > 0`).
 
 ## Тестирование и критерии приёмки
-- [ ] Headless `egui::Context::run` тесты подтверждают: **0 перекрытий** между всеми элементами `window_title_bar` и `top_tab_bar` (включая `System & Display` и `Light`) на всех тестовых ширинах (`min_width`, `720`, `786`, `1024`, `1440 pt`) для `RU` и `EN` и с длинным бейджем `Wayland + XWayland`.
-- [ ] Юнит-тесты `hit_test_resize_direction` проверяют все 8 зон (4 ребра + 4 угла) и отсутствие срабатывания внутри рабочей области окна.
-- [ ] Кнопка закрытия окна рисуется традиционным чётким крестиком **`×`** (красная подсветка при наведении), а все 3 кнопки окна (`Minimize`, `Maximize/Restore`, `Close`) и все элементы верхней панели имеют локализованные `RU`/`EN` hover-подсказки.
-- [ ] В `src/gui/` полностью устранены все вхождения `Layout::right_to_left` внутри `horizontal_wrapped` (подтверждено тестом / аудитом).
-- [ ] `verify-binary-abi` / проверка ELF подтверждает `0` новых жёстких GUI `DT_NEEDED` зависимостей.
-- [ ] Все проверки `./scripts/check.sh` проходят без предупреждений и ошибок.
+- [x] Headless `egui::Context::run` тесты подтверждают: **0 перекрытий** между всеми элементами `window_title_bar` и `top_tab_bar` (включая `System & Display` и `Light`) на всех тестовых ширинах (`min_width`, `720`, `786`, `1024`, `1440 pt`) для `RU` и `EN` и с длинным бейджем `Wayland + XWayland`.
+- [x] Юнит-тесты `hit_test_resize_direction` проверяют все 8 зон (4 ребра + 4 угла) и отсутствие срабатывания внутри рабочей области окна.
+- [x] Кнопка закрытия окна рисуется традиционным чётким крестиком **`×`** (красная подсветка при наведении), а все 3 кнопки окна (`Minimize`, `Maximize/Restore`, `Close`) и все элементы верхней панели имеют локализованные `RU`/`EN` hover-подсказки.
+- [x] В `src/gui/` полностью устранены все вхождения `Layout::right_to_left` внутри `horizontal_wrapped` (подтверждено тестом / аудитом).
+- [x] `verify-binary-abi` / проверка ELF подтверждает `0` новых жёстких GUI `DT_NEEDED` зависимостей.
+- [x] Все проверки `./scripts/check.sh` проходят без предупреждений и ошибок.
+
+## Результаты выполнения
+- Создан `src/gui/chrome.rs` (0 `unsafe`, 0 новых крейтов): кастомная строка заголовка `TITLE_BAR_HEIGHT_PT = 30.0`, векторные кнопки `—`, `□`/`❐` и `×` (красный hover), локализованные `RU`/`EN` hover-подсказки, перетаскивание (`StartDrag`), двойной клик maximize/restore, 1 px рамка, 8-сторонний resize (`hit_test_resize_direction`, `RESIZE_BORDER_PT = 6.0`) и escape-hatch `DISPLAY_INSPECTOR_NATIVE_DECORATIONS=1|true`.
+- Переписан `draw_split_bar` в `src/gui/table.rs` на строгое разбиение на непересекающиеся `Rect` (`left_rect` / `right_rect`) без `Layout::right_to_left`; в `compute_min_window_size_pt()` учтена высота `TITLE_BAR_HEIGHT_PT`.
+- В `src/gui/views.rs` заменены все 3 вхождения `Layout::right_to_left` в `horizontal_wrapped` (`draw_top_tab_bar`, заголовки категорий `draw_system_display_view`, `draw_system_debug_diagnostics`) на `draw_split_bar`; оптимизирована верхняя панель (`ComboBox` 124 pt, порядок `[Polling…] [Theme] [Display] [-] [100%] [+] [Debug Info]`, локализованные `on_hover_text`), добавлена подсветка предупреждением при `overlap_count > 0` в `draw_debug_drawer`.
+- В `src/gui/viewmodel.rs` и `src/gui/mod.rs` добавлены `header_mode` (`1-row`/`2-row`), `chrome_mode` (`custom`/`native`) и живой подсчёт `overlap_count` из `TitleBarMetrics` и `TopBarMetrics`.
+- Добавлены headless `egui::Context::run` тесты (`title_bar_headless_has_no_overlap_and_proper_button_order`, `top_tab_bar_headless_has_zero_overlaps_and_proper_order`), юнит-тесты `hit_test_resize_direction` / `parse_native_decorations_flag` и статический тест `gui_sources_have_no_right_to_left_layout_calls`.
+- Проверка `./scripts/check.sh`: **10/10 PASS** (59 unit-тестов бинарника, 4 E2E `Xvfb`, hygiene/shellcheck/desktop/appstream, build + smoke-run).
+- Проверка `readelf -d bin/display-inspector | grep NEEDED`: только `libgcc_s.so.1`, `libm.so.6`, `libc.so.6`, `ld-linux-x86-64.so.2` (0 новых жёстких GUI-зависимостей).

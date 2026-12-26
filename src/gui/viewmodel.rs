@@ -368,6 +368,7 @@ pub struct LayoutDiagnostics {
     pub last_table_avail_pt: f32,
     pub overlap_count: usize,
     pub chrome_mode: &'static str,
+    pub header_mode: &'static str,
 }
 
 impl Default for LayoutDiagnostics {
@@ -383,7 +384,8 @@ impl Default for LayoutDiagnostics {
             last_table_used_pt: 0.0,
             last_table_avail_pt: 0.0,
             overlap_count: 0,
-            chrome_mode: "native",
+            chrome_mode: "custom",
+            header_mode: "1-row",
         }
     }
 }
@@ -393,7 +395,7 @@ impl LayoutDiagnostics {
     #[must_use]
     pub fn format_debug_line(&self) -> String {
         format!(
-            "Layout: win={:.0}x{:.0}px min={:.0}x{:.0}px central={:.0}x{:.0}pt zoom={}% (eff={:.2}x ppp={:.2}) table={}({:.0}/{:.0}pt) overlaps={} chrome={}",
+            "Layout: win={:.0}x{:.0}px min={:.0}x{:.0}px central={:.0}x{:.0}pt zoom={}% (eff={:.2}x ppp={:.2}) table={}({:.0}/{:.0}pt) chrome={} header_mode={} overlaps={}",
             self.window_inner_px[0],
             self.window_inner_px[1],
             self.min_inner_px[0],
@@ -406,8 +408,9 @@ impl LayoutDiagnostics {
             self.last_table_label,
             self.last_table_used_pt,
             self.last_table_avail_pt,
-            self.overlap_count,
             self.chrome_mode,
+            self.header_mode,
+            self.overlap_count,
         )
     }
 }

@@ -49,7 +49,7 @@ pub fn compute_min_window_size_pt() -> [f32; 2] {
         .max(APP_WATCH_MIN_WIDTH_PT)
         .max(SYSTEM_DISPLAY_MIN_TABLE_WIDTH_PT)
         + PANEL_CHROME_PAD_X_PT;
-    let min_h = MIN_CONTENT_HEIGHT_PT + PANEL_CHROME_PAD_Y_PT;
+    let min_h = MIN_CONTENT_HEIGHT_PT + PANEL_CHROME_PAD_Y_PT + super::chrome::TITLE_BAR_HEIGHT_PT;
     [min_w, min_h]
 }
 
@@ -601,9 +601,10 @@ pub fn plan_split_bar_layout(
     }
 }
 
-/// Renders an overlap-free split bar (replaces fragile `right_to_left` inside `horizontal_wrapped`).
+/// Renders an overlap-free split bar using disjoint `Rect` partitioning (zero `right_to_left`).
 ///
-/// Measures the previous frame's widths via egui temp memory so row-wrapping decisions are stable.
+/// Measures previous frame widths via egui temp memory so row-wrapping and flush-right
+/// alignment converge cleanly on the next frame with zero chance of widget overlap.
 pub fn draw_split_bar<L, R>(
     ui: &mut Ui,
     id_salt: &str,
@@ -615,42 +616,106 @@ where
     L: FnMut(&mut Ui),
     R: FnMut(&mut Ui),
 {
-    let avail = ui.available_width();
+    let avail = ui.available_width().max(0.0);
+    let safe_gap = gap.max(4.0);
     let id_left = ui.id().with((id_salt, "left_w"));
     let id_right = ui.id().with((id_salt, "right_w"));
-    let prev_left_w: f32 = ui.ctx().data(|d| d.get_temp(id_left).unwrap_or(240.0));
-    let prev_right_w: f32 = ui.ctx().data(|d| d.get_temp(id_right).unwrap_or(240.0));
-    let mode = plan_split_bar_layout(avail, prev_left_w, prev_right_w, gap);
-
-    let (measured_left, measured_right) = match mode {
-        SplitBarMode::SingleRow => {
-            let mut lw = 0.0_f32;
-            let mut rw = 0.0_f32;
-            ui.horizontal(|ui| {
-                ui.spacing_mut().item_spacing.x = 6.0;
-                let left_resp = ui.horizontal(|ui| draw_left(ui));
-                lw = left_resp.response.rect.width();
-                ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
-                    let right_resp = ui.horizontal(|ui| draw_right(ui));
-                    rw = right_resp.response.rect.width();
-                });
-            });
-            (lw, rw)
-        }
-        SplitBarMode::TwoRows => {
-            let left_resp = ui.horizontal_wrapped(|ui| draw_left(ui));
-            let right_resp = ui.horizontal_wrapped(|ui| draw_right(ui));
-            (
-                left_resp.response.rect.width(),
-                right_resp.response.rect.width(),
-            )
+    let id_height = ui.id().with((id_salt, "row_h"));
+    let prev_left_w: f32 = ui.ctx().data(|d| d.get_temp(id_left).unwrap_or(0.0));
+    let prev_right_w: f32 = ui.ctx().data(|d| d.get_temp(id_right).unwrap_or(0.0));
+    let min_row_h = ui.spacing().interact_size.y.max(22.0);
+    let prev_row_h: f32 = ui
+        .ctx()
+        .data(|d| d.get_temp(id_height).unwrap_or(min_row_h));
+    let has_prev = prev_left_w > 0.0 || prev_right_w > 0.0;
+    let mode = if has_prev {
+        plan_split_bar_layout(avail, prev_left_w, prev_right_w, safe_gap)
+    } else {
+        // First frame before measurements: start safe in `TwoRows` or `SingleRow` when wide.
+        if avail >= 560.0 {
+            SplitBarMode::SingleRow
+        } else {
+            SplitBarMode::TwoRows
         }
     };
+
+    let (measured_left, measured_right, measured_h) = match mode {
+        SplitBarMode::SingleRow => {
+            let row_h = prev_row_h.max(min_row_h);
+            let (row_rect, _) = ui.allocate_exact_size(egui::vec2(avail, row_h), Sense::hover());
+
+            // Right rect is strictly pinned to the right edge without crossing `left_rect`.
+            let max_right = (avail - prev_left_w - safe_gap).max(0.0);
+            let est_right = if prev_right_w > 0.0 {
+                prev_right_w.min(max_right)
+            } else {
+                (avail * 0.45).min(avail - safe_gap).max(0.0)
+            };
+            let right_left_x = (row_rect.right() - est_right).max(row_rect.left());
+            let left_right_x = (right_left_x - safe_gap).max(row_rect.left());
+
+            let left_rect =
+                Rect::from_min_max(row_rect.min, egui::pos2(left_right_x, row_rect.bottom()));
+            let right_rect =
+                Rect::from_min_max(egui::pos2(right_left_x, row_rect.top()), row_rect.max);
+
+            let left_resp = ui.scope_builder(
+                egui::UiBuilder::new()
+                    .max_rect(left_rect)
+                    .layout(Layout::left_to_right(Align::Center)),
+                |ui| {
+                    ui.spacing_mut().item_spacing.x = 6.0;
+                    draw_left(ui);
+                },
+            );
+            let right_resp = ui.scope_builder(
+                egui::UiBuilder::new()
+                    .max_rect(right_rect)
+                    .layout(Layout::left_to_right(Align::Center)),
+                |ui| {
+                    ui.spacing_mut().item_spacing.x = 6.0;
+                    draw_right(ui);
+                },
+            );
+
+            let lw = left_resp.response.rect.width().max(0.0);
+            let rw = right_resp.response.rect.width().max(0.0);
+            let rh = left_resp
+                .response
+                .rect
+                .height()
+                .max(right_resp.response.rect.height())
+                .max(min_row_h);
+            (lw, rw, rh)
+        }
+        SplitBarMode::TwoRows => {
+            let left_resp = ui.horizontal_wrapped(|ui| {
+                ui.spacing_mut().item_spacing.x = 6.0;
+                draw_left(ui);
+            });
+            let right_resp = ui.horizontal_wrapped(|ui| {
+                ui.spacing_mut().item_spacing.x = 6.0;
+                draw_right(ui);
+            });
+            let lw = left_resp.response.rect.width().max(0.0);
+            let rw = right_resp.response.rect.width().max(0.0);
+            let rh = min_row_h;
+            (lw, rw, rh)
+        }
+    };
+
+    let changed = (measured_left - prev_left_w).abs() > 1.0
+        || (measured_right - prev_right_w).abs() > 1.0
+        || (measured_h - prev_row_h).abs() > 1.0;
 
     ui.ctx().data_mut(|d| {
         d.insert_temp(id_left, measured_left);
         d.insert_temp(id_right, measured_right);
+        d.insert_temp(id_height, measured_h);
     });
+    if changed {
+        ui.ctx().request_repaint();
+    }
 
     mode
 }
