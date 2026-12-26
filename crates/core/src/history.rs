@@ -413,6 +413,24 @@ pub fn validate_max_records(max_records: usize) -> Result<usize, InspectorError>
     Ok(max_records)
 }
 
+/// Summary returned when inspecting or purging unchanged snapshots from [`HistoryBuffer`].
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub struct HistoryCompactionReport {
+    /// Total records whose server/process/event/metadata state matches their predecessor
+    /// (may include `latest` at index `0`).
+    pub unchanged_total: usize,
+    /// Strictly interior unchanged records (`0 < index < len - 1`) that are safe to delete.
+    pub purgeable_count: usize,
+    /// Records actually deleted by [`HistoryBuffer::purge_unchanged`].
+    pub deleted_count: usize,
+    /// Number of records retained after inspection or compaction.
+    pub remaining_records: usize,
+    /// Free slots available in the ring buffer (`max_records - remaining_records`).
+    pub freed_slots: usize,
+    /// Approximate memory reclaimed in bytes (inline slots + resource slices).
+    pub estimated_bytes_freed: usize,
+}
+
 /// Compact `O(1)` ring buffer ordered strictly **newest-first** (index `0` is latest).
 #[derive(Debug, Clone)]
 pub struct HistoryBuffer {
@@ -421,6 +439,7 @@ pub struct HistoryBuffer {
     records: VecDeque<TickRecord>,
     total_recorded: u64,
     dropped_count: u64,
+    purged_unchanged_count: u64,
     next_sequence_no: u64,
     registry: ResourceTypeRegistry,
     current_meta: Option<Arc<ProcessStaticMeta>>,
@@ -443,6 +462,7 @@ impl HistoryBuffer {
             records: VecDeque::with_capacity(clamped.min(256)),
             total_recorded: 0,
             dropped_count: 0,
+            purged_unchanged_count: 0,
             next_sequence_no: 1,
             registry: ResourceTypeRegistry::new(),
             current_meta: None,
@@ -485,6 +505,12 @@ impl HistoryBuffer {
     #[must_use]
     pub const fn dropped_count(&self) -> u64 {
         self.dropped_count
+    }
+
+    /// Number of unchanged interior records permanently removed via [`Self::purge_unchanged`].
+    #[must_use]
+    pub const fn purged_unchanged_count(&self) -> u64 {
+        self.purged_unchanged_count
     }
 
     /// Read-only access to the session [`ResourceTypeRegistry`].
@@ -532,9 +558,178 @@ impl HistoryBuffer {
         self.records.clear();
         self.total_recorded = 0;
         self.dropped_count = 0;
+        self.purged_unchanged_count = 0;
         self.next_sequence_no = 1;
         self.current_meta = None;
         self.latest_leak_explanations.clear();
+    }
+
+    /// Returns `true` if `records[index]` has identical server/process/resource/event/metadata
+    /// state compared to its chronological predecessor `records[index + 1]`.
+    ///
+    /// Notes:
+    /// - The oldest retained anchor record (`index + 1 >= len`) is never unchanged (`false`).
+    /// - `rec.resources != prev.resources` catches net-zero swaps (e.g. `+1 Pixmap, -1 Cursor`).
+    /// - Pure `vm_rss_bytes` allocator jitter alone is intentionally ignored.
+    #[must_use]
+    pub fn is_record_unchanged(&self, index: usize) -> bool {
+        let Some(rec) = self.records.get(index) else {
+            return false;
+        };
+        let Some(prev) = self.records.get(index + 1) else {
+            return false;
+        };
+        if rec.events.is_some() {
+            return false;
+        }
+        if rec.process_status != prev.process_status
+            || rec.leak_status != prev.leak_status
+            || rec.proc_state_char != prev.proc_state_char
+        {
+            return false;
+        }
+        if rec.total_objects != prev.total_objects
+            || rec.pixmap_bytes != prev.pixmap_bytes
+            || rec.total_estimated_bytes != prev.total_estimated_bytes
+        {
+            return false;
+        }
+        if rec.resources != prev.resources {
+            return false;
+        }
+        if !Arc::ptr_eq(&rec.meta, &prev.meta) && rec.meta != prev.meta {
+            return false;
+        }
+        true
+    }
+
+    /// Computes read-only statistics about unchanged and safely purgeable snapshots.
+    #[must_use]
+    pub fn unchanged_stats(&self) -> HistoryCompactionReport {
+        let len = self.records.len();
+        let mut unchanged_total = 0usize;
+        let mut purgeable_count = 0usize;
+        let mut estimated_bytes_freed = 0usize;
+
+        for idx in 0..len {
+            if self.is_record_unchanged(idx) {
+                unchanged_total += 1;
+                if idx > 0 && idx + 1 < len {
+                    purgeable_count += 1;
+                    let slice_bytes = self
+                        .records
+                        .get(idx)
+                        .map_or(0, |r| r.resources.len() * size_of::<TickResourceEntry>());
+                    estimated_bytes_freed =
+                        estimated_bytes_freed.saturating_add(size_of::<TickRecord>() + slice_bytes);
+                }
+            }
+        }
+
+        HistoryCompactionReport {
+            unchanged_total,
+            purgeable_count,
+            deleted_count: 0,
+            remaining_records: len,
+            freed_slots: self.max_records.saturating_sub(len),
+            estimated_bytes_freed,
+        }
+    }
+
+    /// Returns reverse-chronological indices to display for the given filter state.
+    ///
+    /// When `hide_unchanged` is `true`, always keeps:
+    /// - index `0` (`latest`), so the user always sees live monitoring progress;
+    /// - index `len - 1` (oldest anchor record);
+    /// - every record where [`Self::is_record_unchanged`] is `false`.
+    #[must_use]
+    pub fn visible_indices(&self, hide_unchanged: bool) -> Vec<usize> {
+        let len = self.records.len();
+        if !hide_unchanged || len <= 2 {
+            return (0..len).collect();
+        }
+        let mut out = Vec::with_capacity(len);
+        for idx in 0..len {
+            if idx == 0 || idx + 1 == len || !self.is_record_unchanged(idx) {
+                out.push(idx);
+            }
+        }
+        out
+    }
+
+    /// Finds the current reverse-chronological index of a record by monotonic `sequence_no`.
+    #[must_use]
+    pub fn find_index_by_sequence(&self, sequence_no: u64) -> Option<usize> {
+        self.records
+            .iter()
+            .position(|r| r.sequence_no == sequence_no)
+    }
+
+    /// Permanently removes strictly interior unchanged snapshots (`0 < index < len - 1`)
+    /// to free ring-buffer slots and RAM while preserving `latest`, the oldest anchor,
+    /// and all computed per-tick/session deltas. Idempotent.
+    pub fn purge_unchanged(&mut self) -> HistoryCompactionReport {
+        let len = self.records.len();
+        if len <= 2 {
+            let stats = self.unchanged_stats();
+            return HistoryCompactionReport {
+                deleted_count: 0,
+                estimated_bytes_freed: 0,
+                ..stats
+            };
+        }
+
+        let mut keep = Vec::with_capacity(len);
+        let mut deleted_count = 0usize;
+        let mut bytes_freed = 0usize;
+
+        for idx in 0..len {
+            let is_boundary = idx == 0 || idx + 1 == len;
+            if !is_boundary && self.is_record_unchanged(idx) {
+                deleted_count += 1;
+                let slice_bytes = self
+                    .records
+                    .get(idx)
+                    .map_or(0, |r| r.resources.len() * size_of::<TickResourceEntry>());
+                bytes_freed = bytes_freed.saturating_add(size_of::<TickRecord>() + slice_bytes);
+                keep.push(false);
+            } else {
+                keep.push(true);
+            }
+        }
+
+        if deleted_count == 0 {
+            return HistoryCompactionReport {
+                unchanged_total: usize::from(self.is_record_unchanged(0)),
+                purgeable_count: 0,
+                deleted_count: 0,
+                remaining_records: len,
+                freed_slots: self.max_records.saturating_sub(len),
+                estimated_bytes_freed: 0,
+            };
+        }
+
+        let mut idx = 0usize;
+        self.records.retain(|_| {
+            let retain = keep.get(idx).copied().unwrap_or(true);
+            idx += 1;
+            retain
+        });
+        self.records.shrink_to_fit();
+        self.purged_unchanged_count = self
+            .purged_unchanged_count
+            .saturating_add(deleted_count as u64);
+
+        let remaining = self.records.len();
+        let latest_unchanged = usize::from(self.is_record_unchanged(0));
+        HistoryCompactionReport {
+            unchanged_total: latest_unchanged,
+            purgeable_count: 0,
+            deleted_count,
+            remaining_records: remaining,
+            freed_slots: self.max_records.saturating_sub(remaining),
+            estimated_bytes_freed: bytes_freed,
+        }
     }
 
     /// Pushes a snapshot into the ring buffer, computing total deltas and detecting lifecycle
@@ -969,5 +1164,90 @@ mod tests {
         assert_eq!(buf.len(), 2);
         assert_eq!(buf.dropped_count(), 0);
         assert_eq!(buf.latest().map(|r| r.events_slice().len()), Some(1));
+    }
+
+    #[test]
+    fn unchanged_predicate_detects_anchor_swaps_events_meta_and_ignores_rss_jitter() {
+        let mut buf = HistoryBuffer::new(10);
+        let s1 = make_snapshot(1, 5, 10, Some(100), Some("app --flag"));
+        let mut s2 = make_snapshot(2, 5, 10, Some(100), Some("app --flag"));
+        s2.vm_rss_bytes = Some(s1.vm_rss_bytes.unwrap_or(0) + 65_536); // allocator noise only
+        let s3 = make_snapshot(3, 6, 9, Some(100), Some("app --flag")); // net-zero swap!
+        let mut s4 = make_snapshot(4, 6, 9, Some(100), Some("app --flag"));
+        s4.summary.leak_status = LeakStatus::Growing; // status change
+        let s5 = make_snapshot(5, 6, 9, Some(100), Some("app --other")); // meta change
+
+        buf.record_snapshot(&s1, 100, 0, Vec::new());
+        buf.record_snapshot(&s2, 101, 0, Vec::new());
+        buf.record_snapshot(&s3, 102, 0, Vec::new());
+        buf.record_snapshot(&s4, 103, 0, Vec::new());
+        buf.record_snapshot(&s5, 104, 0, Vec::new());
+
+        // newest-first: [0]=s5, [1]=s4, [2]=s3, [3]=s2, [4]=s1(anchor)
+        assert!(!buf.is_record_unchanged(4)); // anchor
+        assert!(buf.is_record_unchanged(3)); // only vm_rss_bytes differed
+        assert!(!buf.is_record_unchanged(2)); // net-zero swap (+1 Cursor, -1 Pixmap)
+        assert!(!buf.is_record_unchanged(1)); // leak_status changed (+ auto event)
+        assert!(!buf.is_record_unchanged(0)); // meta cmdline changed
+        assert!(!buf.is_record_unchanged(99)); // out of bounds
+
+        // Adding an event marks an otherwise identical tick as changed.
+        let s6 = make_snapshot(6, 6, 9, Some(100), Some("app --other"));
+        buf.record_snapshot(&s6, 105, 0, vec![TickEvent::Note(Box::from("manual"))]);
+        assert!(!buf.is_record_unchanged(0));
+    }
+
+    #[test]
+    fn visible_indices_and_purge_preserve_latest_anchor_and_deltas() {
+        let mut buf = HistoryBuffer::new(10);
+        let a = make_snapshot(1, 5, 10, Some(100), None);
+        let b = make_snapshot(2, 5, 10, Some(100), None);
+        let c = make_snapshot(3, 5, 10, Some(100), None);
+        let d = make_snapshot(4, 7, 10, Some(120), None);
+        let e = make_snapshot(5, 7, 10, Some(120), None);
+
+        buf.record_snapshot(&a, 10, 0, Vec::new()); // seq 1 (anchor)
+        buf.record_snapshot(&b, 11, 0, Vec::new()); // seq 2 (unchanged, purgeable)
+        buf.record_snapshot(&c, 12, 0, Vec::new()); // seq 3 (unchanged, purgeable)
+        buf.record_snapshot(&d, 13, 0, Vec::new()); // seq 4 (changed)
+        buf.record_snapshot(&e, 14, 0, Vec::new()); // seq 5 (latest, unchanged)
+
+        // All visible when filter off.
+        assert_eq!(buf.visible_indices(false), vec![0, 1, 2, 3, 4]);
+        // Filter on keeps latest (0), changed (1=seq4), and anchor (4=seq1).
+        assert_eq!(buf.visible_indices(true), vec![0, 1, 4]);
+
+        let stats = buf.unchanged_stats();
+        assert_eq!(stats.unchanged_total, 3); // seq 5, 3, 2
+        assert_eq!(stats.purgeable_count, 2); // seq 3, 2
+
+        let report = buf.purge_unchanged();
+        assert_eq!(report.deleted_count, 2);
+        assert_eq!(report.remaining_records, 3);
+        assert_eq!(report.freed_slots, 7);
+        assert!(report.estimated_bytes_freed > 0);
+        assert_eq!(buf.purged_unchanged_count(), 2);
+
+        // Order and boundaries preserved: seq 5, seq 4, seq 1.
+        let seqs: Vec<u64> = buf.iter_newest_first().map(|r| r.sequence_no).collect();
+        assert_eq!(seqs, vec![5, 4, 1]);
+        assert_eq!(buf.find_index_by_sequence(4), Some(1));
+        assert_eq!(buf.find_index_by_sequence(2), None);
+
+        // Delta on seq 4 remains +2 Cursor / +20 bytes relative to anchor seq 1.
+        let rec4 = buf.get(1);
+        assert_eq!(rec4.map(|r| r.delta_total_objects), Some(2));
+        assert_eq!(rec4.map(|r| r.delta_total_bytes), Some(20));
+        let cursor_id = buf.registry().lookup(&ResourceKind::Cursor);
+        let cursor_summary = buf
+            .resource_summary()
+            .into_iter()
+            .find(|s| Some(s.type_id) == cursor_id);
+        assert_eq!(cursor_summary.map(|s| s.net_delta()), Some(2));
+
+        // Second call is idempotent.
+        let second = buf.purge_unchanged();
+        assert_eq!(second.deleted_count, 0);
+        assert_eq!(buf.purged_unchanged_count(), 2);
     }
 }

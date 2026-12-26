@@ -406,6 +406,8 @@ pub fn draw_app_watch_view(
     ui.horizontal_wrapped(|ui| {
         if ui.button("← Back to List").clicked() {
             vm.selected_history_index = None;
+            vm.hide_unchanged = false;
+            vm.confirm_purge_unchanged = false;
             actions.commands.push(WorkerCommand::ExitWatch);
         }
 
@@ -756,8 +758,79 @@ pub fn draw_app_watch_view(
     ui.add_space(6.0);
 
     // Virtualized 10,000-row history table (row 0 = newest record!).
-    ui.horizontal(|ui| {
-        ui.label(RichText::new("History (newest first — click a row to inspect)").strong());
+    let visible_indices = state.history.visible_indices(vm.hide_unchanged);
+    let total_len = state.history.len();
+    let visible_len = visible_indices.len();
+    let hidden_count = total_len.saturating_sub(visible_len);
+    let stats = state.history.unchanged_stats();
+    let purged_total = state.history.purged_unchanged_count();
+
+    ui.horizontal_wrapped(|ui| {
+        let heading = match vm.lang {
+            Language::Ru => {
+                if vm.hide_unchanged {
+                    format!("История (показано {visible_len} / {total_len}, скрыто {hidden_count})")
+                } else {
+                    format!("История (новые сверху: {total_len})")
+                }
+            }
+            Language::En => {
+                if vm.hide_unchanged {
+                    format!(
+                        "History (changed: {visible_len} / {total_len}, hidden: {hidden_count})"
+                    )
+                } else {
+                    format!("History (newest first: {total_len})")
+                }
+            }
+        };
+        ui.label(RichText::new(heading).strong());
+
+        if purged_total > 0 {
+            let badge = match vm.lang {
+                Language::Ru => format!("Удалено: {purged_total}"),
+                Language::En => format!("Purged: {purged_total}"),
+            };
+            ui.colored_label(pal.paused_badge, RichText::new(badge).small().monospace());
+        }
+
+        let toggle_lbl = match (vm.lang, vm.hide_unchanged) {
+            (Language::Ru, false) => "Скрыть без изменений".to_owned(),
+            (Language::Ru, true) => format!("Показать все (скрыто: {hidden_count})"),
+            (Language::En, false) => "Hide unchanged".to_owned(),
+            (Language::En, true) => format!("Show all (hidden: {hidden_count})"),
+        };
+        let toggle_tip = match vm.lang {
+            Language::Ru => "Сравнивает состав ресурсов, байты, статусы, события и метаданные с предыдущим тиком (шум vm_rss_bytes игнорируется). Опорный и новейший снимки всегда остаются видны.",
+            Language::En => "Compares resource entries, bytes, statuses, events, and metadata against the previous tick (pure vm_rss_bytes jitter is ignored). Anchor and latest snapshots always remain visible.",
+        };
+        if ui
+            .selectable_label(vm.hide_unchanged, toggle_lbl)
+            .on_hover_text(toggle_tip)
+            .clicked()
+        {
+            vm.toggle_hide_unchanged(&state.history);
+        }
+
+        let purge_lbl = match vm.lang {
+            Language::Ru => format!("Удалить без изменений ({})", stats.purgeable_count),
+            Language::En => format!("Delete unchanged ({})", stats.purgeable_count),
+        };
+        let purge_tip = match vm.lang {
+            Language::Ru => "Безвозвратно удаляет промежуточные неизменившиеся снимки, освобождая слоты очереди и память. Новейший и опорный снимки сохраняются.",
+            Language::En => "Permanently deletes interior unchanged snapshots to free queue slots and memory. Latest and anchor snapshots are preserved.",
+        };
+        if ui
+            .add_enabled(
+                stats.purgeable_count > 0 && !vm.worker_busy,
+                egui::Button::new(purge_lbl),
+            )
+            .on_hover_text(purge_tip)
+            .clicked()
+        {
+            vm.confirm_purge_unchanged = true;
+        }
+
         if ui
             .small_button(if vm.show_process_drawer {
                 "Hide Process & Debug"
@@ -769,6 +842,49 @@ pub fn draw_app_watch_view(
             vm.show_process_drawer = !vm.show_process_drawer;
         }
     });
+
+    if vm.confirm_purge_unchanged && stats.purgeable_count > 0 {
+        Frame::new()
+            .fill(pal.orphaned_bg)
+            .stroke(Stroke::new(1.2_f32, pal.growing))
+            .corner_radius(CornerRadius::same(6))
+            .inner_margin(egui::Margin::symmetric(10, 6))
+            .show(ui, |ui| {
+                ui.horizontal_wrapped(|ui| {
+                    let est = format_bytes_compact(stats.estimated_bytes_freed as u64);
+                    let prompt = match vm.lang {
+                        Language::Ru => format!(
+                            "Удалить навсегда {} неизменившихся снимков (~{est})? Новейший и опорный снимки сохранятся.",
+                            stats.purgeable_count
+                        ),
+                        Language::En => format!(
+                            "Permanently delete {} unchanged snapshot(s) (~{est})? Latest & anchor snapshots stay intact.",
+                            stats.purgeable_count
+                        ),
+                    };
+                    ui.colored_label(pal.growing, RichText::new(prompt).strong());
+                    let confirm_lbl = match vm.lang {
+                        Language::Ru => "Удалить навсегда",
+                        Language::En => "Delete permanently",
+                    };
+                    let cancel_lbl = match vm.lang {
+                        Language::Ru => "Отмена",
+                        Language::En => "Cancel",
+                    };
+                    if ui
+                        .button(RichText::new(confirm_lbl).strong().color(pal.orphaned))
+                        .clicked()
+                    {
+                        vm.confirm_purge_unchanged = false;
+                        actions.commands.push(WorkerCommand::PurgeUnchangedHistory);
+                    }
+                    if ui.button(cancel_lbl).clicked() {
+                        vm.confirm_purge_unchanged = false;
+                    }
+                });
+            });
+        ui.add_space(4.0);
+    }
 
     if vm.show_process_drawer {
         draw_process_debug_drawer(ui, state, log_buffer, pal);
@@ -783,7 +899,7 @@ pub fn draw_app_watch_view(
             ui.horizontal(|ui| {
                 ui.add_sized([64.0, 16.0], egui::Label::new(RichText::new("#").strong()));
                 ui.add_sized(
-                    [164.0, 16.0],
+                    [174.0, 16.0],
                     egui::Label::new(RichText::new("Timestamp").strong()),
                 );
                 ui.add_sized(
@@ -806,17 +922,24 @@ pub fn draw_app_watch_view(
             });
         });
 
-    let hist_len = state.history.len();
     ScrollArea::vertical()
         .id_salt("history_10k_scroll")
         .auto_shrink([false, false])
-        .show_rows(ui, 21.0, hist_len, |ui, range| {
-            for idx in range {
+        .show_rows(ui, 21.0, visible_len, |ui, range| {
+            for vis_idx in range {
+                let Some(&idx) = visible_indices.get(vis_idx) else {
+                    continue;
+                };
                 let Some(rec) = state.history.get(idx) else {
                     continue;
                 };
                 let is_selected = vm.selected_history_index == Some(idx)
                     || (vm.selected_history_index.is_none() && idx == 0);
+                let ts_label = if idx == 0 && state.history.is_record_unchanged(0) {
+                    format!("{} =", rec.local_timestamp())
+                } else {
+                    rec.local_timestamp()
+                };
                 let events_text = if rec.events_slice().is_empty() {
                     "—".to_owned()
                 } else {
@@ -829,7 +952,7 @@ pub fn draw_app_watch_view(
 
                 let bg = if is_selected {
                     pal.accent.gamma_multiply(0.18)
-                } else if idx % 2 == 0 {
+                } else if vis_idx % 2 == 0 {
                     Color32::TRANSPARENT
                 } else {
                     pal.bg_card.gamma_multiply(0.55)
@@ -847,8 +970,8 @@ pub fn draw_app_watch_view(
                                 ),
                             );
                             ui.add_sized(
-                                [164.0, 18.0],
-                                egui::Label::new(RichText::new(rec.local_timestamp()).monospace()),
+                                [174.0, 18.0],
+                                egui::Label::new(RichText::new(ts_label).monospace()),
                             );
                             ui.add_sized(
                                 [120.0, 18.0],
@@ -885,7 +1008,7 @@ pub fn draw_app_watch_view(
                     if idx == 0 {
                         vm.return_to_live();
                     } else {
-                        vm.pin_history_index(idx, hist_len);
+                        vm.pin_history_index(idx, total_len);
                     }
                 }
             }
@@ -1148,6 +1271,22 @@ fn draw_process_debug_drawer(
                     .color(pal.text_muted),
                 );
             }
+            let stats = state.history.unchanged_stats();
+            ui.label(
+                RichText::new(format!(
+                    "History queue: {}/{} | Unchanged: {} | Purgeable: {} | Purged total: {} | Dropped: {} | Est. RAM: {}",
+                    state.history.len(),
+                    state.history.max_records(),
+                    stats.unchanged_total,
+                    stats.purgeable_count,
+                    state.history.purged_unchanged_count(),
+                    state.history.dropped_count(),
+                    format_bytes_compact(state.history.estimated_memory_bytes() as u64)
+                ))
+                .monospace()
+                .small()
+                .color(pal.text_muted),
+            );
             let _ = log_buffer;
         });
 }

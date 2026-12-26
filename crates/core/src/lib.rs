@@ -50,9 +50,10 @@ pub use fixtures::{
     DEFAULT_MAX_OBJECTS, DEFAULT_MAX_PIXMAP_BYTES, DEMO_LEAK_APP_NAME,
 };
 pub use history::{
-    validate_max_records, HistoryBuffer, ProcessStaticMeta, ResourceHistoryStats, ResourceTypeId,
-    ResourceTypeRegistry, TickEvent, TickRecord, TickResourceDelta, TickResourceEntry,
-    DEFAULT_MAX_RECORDS, MAX_ALLOWED_RECORDS, MAX_INTERNED_RESOURCE_TYPES, MIN_MAX_RECORDS,
+    validate_max_records, HistoryBuffer, HistoryCompactionReport, ProcessStaticMeta,
+    ResourceHistoryStats, ResourceTypeId, ResourceTypeRegistry, TickEvent, TickRecord,
+    TickResourceDelta, TickResourceEntry, DEFAULT_MAX_RECORDS, MAX_ALLOWED_RECORDS,
+    MAX_INTERNED_RESOURCE_TYPES, MIN_MAX_RECORDS,
 };
 pub use i18n::{t, Language, TextKey};
 pub use leak::{

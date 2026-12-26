@@ -227,11 +227,12 @@ pub fn write_history_txt<W: Write>(
     writeln!(writer, "Poll Interval  : {}s", meta.interval_secs)?;
     writeln!(
         writer,
-        "History Buffer : {} retained / {} max (recorded={}, dropped={})",
+        "History Buffer : {} retained / {} max (recorded={}, dropped={}, purged_unchanged={})",
         history.len(),
         history.max_records(),
         history.total_recorded(),
-        history.dropped_count()
+        history.dropped_count(),
+        history.purged_unchanged_count()
     )?;
     if let Some(note) = &meta.disconnect_note {
         writeln!(writer, "Disconnect Note: {note}")?;
@@ -587,6 +588,7 @@ mod tests {
 
         assert!(text.contains("2026-12-26 19:00:00 UTC+07:00"));
         assert!(text.contains("Astra Linux 1.8"));
+        assert!(text.contains("purged_unchanged=0"));
         assert!(text.contains("SUSPECTED LEAK"));
         assert!(text.contains("Cursor=8 (+5)"));
         assert!(!text.contains("my_secret_pw"));

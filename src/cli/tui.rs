@@ -113,8 +113,17 @@ pub enum TuiOverlay {
     None,
     Help,
     SearchInput,
-    ExportPrompt { path: String },
-    ConflictPicker { query: String, client_ids: Vec<u32> },
+    ExportPrompt {
+        path: String,
+    },
+    ConfirmPurgeUnchanged {
+        candidates: usize,
+        freed_bytes: usize,
+    },
+    ConflictPicker {
+        query: String,
+        client_ids: Vec<u32>,
+    },
 }
 
 /// Runtime options passed when starting the TUI loop.
@@ -142,6 +151,7 @@ pub struct TuiState {
     pub default_output_path: Option<PathBuf>,
     pub should_quit: bool,
     pub follow_latest: bool,
+    pub hide_unchanged: bool,
 }
 
 impl TuiState {
@@ -175,6 +185,7 @@ impl TuiState {
             default_output_path: opts.default_output_path.clone(),
             should_quit: false,
             follow_latest: true,
+            hide_unchanged: false,
         }
     }
 }
@@ -263,6 +274,10 @@ pub fn handle_key_event<B: DisplayBackend>(
         }
         TuiOverlay::ExportPrompt { path } => {
             handle_export_input(state, controller, key, path);
+            return;
+        }
+        TuiOverlay::ConfirmPurgeUnchanged { .. } => {
+            handle_confirm_purge_input(state, controller, key);
             return;
         }
         TuiOverlay::ConflictPicker { client_ids, .. } => {
@@ -490,16 +505,76 @@ fn handle_app_list_key<B: DisplayBackend>(
     }
 }
 
+fn handle_confirm_purge_input<B: DisplayBackend>(
+    state: &mut TuiState,
+    controller: &mut SessionController<B>,
+    key: KeyEvent,
+) {
+    match key.code {
+        KeyCode::Esc | KeyCode::Char('n' | 'N' | 'q') => {
+            state.overlay = TuiOverlay::None;
+            state.status_message = Some("Purge cancelled.".to_owned());
+        }
+        KeyCode::Enter | KeyCode::Char('y' | 'Y') => {
+            let prev_seq = selected_history_sequence(state, controller);
+            let report = controller.purge_unchanged_history();
+            state.overlay = TuiOverlay::None;
+            remap_tui_history_selection(state, controller, prev_seq);
+            state.status_message = Some(format!(
+                "Deleted {} unchanged snapshot(s) — {} / {} free slots (~{} freed).",
+                report.deleted_count,
+                report.freed_slots,
+                controller.history().max_records(),
+                format_bytes_compact(report.estimated_bytes_freed as u64)
+            ));
+        }
+        _ => {}
+    }
+}
+
+fn selected_history_sequence<B: DisplayBackend>(
+    state: &TuiState,
+    controller: &SessionController<B>,
+) -> Option<u64> {
+    let visible = controller.history().visible_indices(state.hide_unchanged);
+    let vis_idx = state.history_table.selected()?;
+    let hist_idx = visible.get(vis_idx).copied()?;
+    controller.history().get(hist_idx).map(|r| r.sequence_no)
+}
+
+fn remap_tui_history_selection<B: DisplayBackend>(
+    state: &mut TuiState,
+    controller: &SessionController<B>,
+    prev_seq: Option<u64>,
+) {
+    let visible = controller.history().visible_indices(state.hide_unchanged);
+    if visible.is_empty() {
+        state.history_table.select(None);
+        state.follow_latest = true;
+        return;
+    }
+    let next_vis_idx = prev_seq
+        .and_then(|seq| controller.history().find_index_by_sequence(seq))
+        .and_then(|hist_idx| visible.iter().position(|&i| i == hist_idx))
+        .unwrap_or(0);
+    state.history_table.select(Some(next_vis_idx));
+    state.follow_latest = next_vis_idx == 0;
+}
+
 fn handle_app_watch_key<B: DisplayBackend>(
     state: &mut TuiState,
     controller: &mut SessionController<B>,
     key: KeyEvent,
     now: Instant,
 ) {
-    let hist_len = controller.history().len();
+    let visible_len = controller
+        .history()
+        .visible_indices(state.hide_unchanged)
+        .len();
     match key.code {
         KeyCode::Esc | KeyCode::Backspace => {
             controller.exit_watch();
+            state.hide_unchanged = false;
             state.status_message =
                 Some("Returned to application list (manual refresh).".to_owned());
         }
@@ -526,6 +601,36 @@ fn handle_app_watch_key<B: DisplayBackend>(
                 state.history_table.select(Some(0));
             }
         }
+        KeyCode::Char('c') => {
+            let prev_seq = selected_history_sequence(state, controller);
+            state.hide_unchanged = !state.hide_unchanged;
+            remap_tui_history_selection(state, controller, prev_seq);
+            let total = controller.history().len();
+            let shown = controller
+                .history()
+                .visible_indices(state.hide_unchanged)
+                .len();
+            let hidden = total.saturating_sub(shown);
+            state.status_message = Some(if state.hide_unchanged {
+                format!(
+                    "Filter: CHANGED ONLY ({shown}/{total} shown, {hidden} unchanged hidden; press [c] to show all)."
+                )
+            } else {
+                format!("Filter OFF: showing all {total} snapshot(s).")
+            });
+        }
+        KeyCode::Char('X') => {
+            let stats = controller.history().unchanged_stats();
+            if stats.purgeable_count == 0 {
+                state.status_message =
+                    Some("Queue already compact: 0 unchanged snapshots to delete.".to_owned());
+            } else {
+                state.overlay = TuiOverlay::ConfirmPurgeUnchanged {
+                    candidates: stats.purgeable_count,
+                    freed_bytes: stats.estimated_bytes_freed,
+                };
+            }
+        }
         KeyCode::Char('w') | KeyCode::Char('e') => {
             let default_path = state
                 .default_output_path
@@ -535,29 +640,29 @@ fn handle_app_watch_key<B: DisplayBackend>(
             state.overlay = TuiOverlay::ExportPrompt { path: default_path };
         }
         KeyCode::Up | KeyCode::Char('k') => {
-            move_table_selection(&mut state.history_table, hist_len, -1);
+            move_table_selection(&mut state.history_table, visible_len, -1);
             state.follow_latest = state.history_table.selected() == Some(0);
         }
         KeyCode::Down | KeyCode::Char('j') => {
-            move_table_selection(&mut state.history_table, hist_len, 1);
+            move_table_selection(&mut state.history_table, visible_len, 1);
             state.follow_latest = state.history_table.selected() == Some(0);
         }
         KeyCode::PageUp => {
-            move_table_selection(&mut state.history_table, hist_len, -10);
+            move_table_selection(&mut state.history_table, visible_len, -10);
             state.follow_latest = state.history_table.selected() == Some(0);
         }
         KeyCode::PageDown => {
-            move_table_selection(&mut state.history_table, hist_len, 10);
+            move_table_selection(&mut state.history_table, visible_len, 10);
             state.follow_latest = state.history_table.selected() == Some(0);
         }
         KeyCode::Home => {
-            if hist_len > 0 {
+            if visible_len > 0 {
                 state.history_table.select(Some(0));
                 state.follow_latest = true;
             }
         }
-        KeyCode::End if hist_len > 0 => {
-            state.history_table.select(Some(hist_len - 1));
+        KeyCode::End if visible_len > 0 => {
+            state.history_table.select(Some(visible_len - 1));
             state.follow_latest = false;
         }
         _ => {}
@@ -670,6 +775,14 @@ pub fn draw<B: DisplayBackend>(
             "Export All History (.txt) — Enter save, Esc cancel",
             path,
         ),
+        TuiOverlay::ConfirmPurgeUnchanged {
+            candidates,
+            freed_bytes,
+        } => {
+            let candidates = *candidates;
+            let freed_bytes = *freed_bytes;
+            draw_confirm_purge_overlay(frame, area, state, candidates, freed_bytes);
+        }
         TuiOverlay::ConflictPicker { query, client_ids } => {
             let query = query.clone();
             let client_ids = client_ids.clone();
@@ -948,8 +1061,11 @@ fn draw_app_watch<B: DisplayBackend>(
 ) {
     let compact = area.width < 60 || area.height < 18;
     let history = controller.history();
-    clamp_table_selection(&mut state.history_table, history.len());
-    let selected_idx = state.history_table.selected().unwrap_or(0);
+    let visible_indices = history.visible_indices(state.hide_unchanged);
+    let visible_len = visible_indices.len();
+    clamp_table_selection(&mut state.history_table, visible_len);
+    let selected_vis_idx = state.history_table.selected().unwrap_or(0);
+    let selected_idx = visible_indices.get(selected_vis_idx).copied().unwrap_or(0);
     let selected_rec = history.get(selected_idx);
 
     let is_orphan = selected_rec.is_some_and(|r| r.leak_status == LeakStatus::OrphanedLeak);
@@ -1151,19 +1267,27 @@ fn draw_app_watch<B: DisplayBackend>(
     // Only build rows for the visible viewport so 10,000 records render in O(height).
     let visible_height = mid_chunks[1].height.saturating_sub(3) as usize;
     let total_len = history.len();
-    let scroll_offset = if total_len == 0 {
+    let hidden_count = total_len.saturating_sub(visible_len);
+    let scroll_offset = if visible_len == 0 {
         0
     } else {
         let half = visible_height / 2;
-        selected_idx
+        selected_vis_idx
             .saturating_sub(half)
-            .min(total_len.saturating_sub(visible_height.max(1)))
+            .min(visible_len.saturating_sub(visible_height.max(1)))
     };
-    let end = (scroll_offset + visible_height.max(1)).min(total_len);
+    let end = (scroll_offset + visible_height.max(1)).min(visible_len);
     let mut hist_rows = Vec::with_capacity(end.saturating_sub(scroll_offset));
-    for idx in scroll_offset..end {
+    for vis_idx in scroll_offset..end {
+        let Some(&idx) = visible_indices.get(vis_idx) else {
+            continue;
+        };
         if let Some(rec) = history.get(idx) {
-            let ts = rec.local_timestamp();
+            let ts = if idx == 0 && history.is_record_unchanged(0) {
+                format!("{} =", rec.local_timestamp())
+            } else {
+                rec.local_timestamp()
+            };
             let leak_cell = Cell::from(truncate_chars(rec.leak_status.as_str(), 14))
                 .style(state.palette.leak_style(rec.leak_status));
             let row = if compact {
@@ -1186,24 +1310,44 @@ fn draw_app_watch<B: DisplayBackend>(
     }
     // Use a local TableState relative to our virtualized slice.
     let mut view_state = TableState::default();
-    if total_len > 0 {
-        view_state.select(Some(selected_idx.saturating_sub(scroll_offset)));
+    if visible_len > 0 {
+        view_state.select(Some(selected_vis_idx.saturating_sub(scroll_offset)));
     }
-    let hist_title = format!(
-        "History (newest first: {total_len}/{})",
-        history.max_records()
-    );
+    let purged = history.purged_unchanged_count();
+    let hist_title = if state.hide_unchanged {
+        if purged > 0 {
+            format!(
+                "History [FILTER: CHANGED ONLY] ({visible_len}/{total_len}, hidden: {hidden_count}, purged: {purged} / {})",
+                history.max_records()
+            )
+        } else {
+            format!(
+                "History [FILTER: CHANGED ONLY] ({visible_len}/{total_len}, hidden: {hidden_count} / {})",
+                history.max_records()
+            )
+        }
+    } else if purged > 0 {
+        format!(
+            "History (newest first: {total_len}/{} | purged: {purged})",
+            history.max_records()
+        )
+    } else {
+        format!(
+            "History (newest first: {total_len}/{})",
+            history.max_records()
+        )
+    };
     let hist_table = Table::new(
         hist_rows,
         if compact {
             vec![
-                Constraint::Min(19),
+                Constraint::Min(21),
                 Constraint::Length(6),
                 Constraint::Length(10),
             ]
         } else {
             vec![
-                Constraint::Length(19),
+                Constraint::Length(21),
                 Constraint::Length(8),
                 Constraint::Length(7),
                 Constraint::Length(9),
@@ -1217,20 +1361,38 @@ fn draw_app_watch<B: DisplayBackend>(
     frame.render_stateful_widget(hist_table, mid_chunks[1], &mut view_state);
 
     if debug_height > 0 {
-        draw_debug_panel(frame, chunks[4], state, controller.language(), log_buffer);
+        let stats = history.unchanged_stats();
+        let summary = format!(
+            "history: retained={}/{}, unchanged={}, purgeable={}, purged={}, dropped={}, mem~={}",
+            history.len(),
+            history.max_records(),
+            stats.unchanged_total,
+            stats.purgeable_count,
+            history.purged_unchanged_count(),
+            history.dropped_count(),
+            format_bytes_compact(history.estimated_memory_bytes() as u64)
+        );
+        draw_debug_panel_with_summary(
+            frame,
+            chunks[4],
+            state,
+            controller.language(),
+            log_buffer,
+            Some(&summary),
+        );
     }
 
     // Status bar
     let status_text = state
         .status_message
         .as_deref()
-        .unwrap_or("Newest record is always row 1. Press [w] or [e] to export all records to .txt");
+        .unwrap_or("Newest record is always row 1. Press [c] to hide unchanged, [X] to purge, [w]/[e] to export .txt");
     let keys_hint = if compact {
-        "w:exp p:pause Esc:back q:quit"
+        "c:chg X:purge w:exp p:pause q:quit"
     } else if state.glyphs.ascii {
-        "w/e:Export .txt  p/Space:Pause  r:Poll  ^/v:History  d:Debug  Esc:Back  ?:Help  q:Quit"
+        "c:Changed  X:Purge  w/e:Export  p/Space:Pause  r:Poll  ^/v:History  d:Debug  Esc:Back  ?:Help  q:Quit"
     } else {
-        "w/e:Export .txt  p/Space:Pause  r:Poll  ↑/↓:History  d:Debug  Esc:Back  ?:Help  q:Quit"
+        "c:Changed  X:Purge  w/e:Export  p/Space:Pause  r:Poll  ↑/↓:History  d:Debug  Esc:Back  ?:Help  q:Quit"
     };
     let footer = vec![
         Line::from(Span::styled(
@@ -1252,19 +1414,70 @@ fn draw_debug_panel(
     lang: Language,
     log_buffer: &DebugLogBuffer,
 ) {
+    draw_debug_panel_with_summary(frame, area, state, lang, log_buffer, None);
+}
+
+fn draw_debug_panel_with_summary(
+    frame: &mut Frame<'_>,
+    area: Rect,
+    state: &TuiState,
+    lang: Language,
+    log_buffer: &DebugLogBuffer,
+    summary_line: Option<&str>,
+) {
     let entries = log_buffer.snapshot_newest_first();
     let max_lines = area.height.saturating_sub(2) as usize;
-    let lines: Vec<Line<'_>> = entries
-        .into_iter()
-        .take(max_lines)
-        .map(|e| Line::from(sanitize_display_text(&e.format_line())))
-        .collect();
+    let mut lines: Vec<Line<'_>> = Vec::with_capacity(max_lines);
+    if let Some(summary) = summary_line {
+        lines.push(Line::from(Span::styled(
+            sanitize_display_text(summary),
+            Style::default().fg(state.palette.accent),
+        )));
+    }
+    let remaining = max_lines.saturating_sub(lines.len());
+    lines.extend(
+        entries
+            .into_iter()
+            .take(remaining)
+            .map(|e| Line::from(sanitize_display_text(&e.format_line()))),
+    );
     let title = t(lang, TextKey::DebugPanelTitle);
     frame.render_widget(
         Paragraph::new(lines)
             .block(bordered_block(title, state))
             .wrap(Wrap { trim: true }),
         area,
+    );
+}
+
+fn draw_confirm_purge_overlay(
+    frame: &mut Frame<'_>,
+    area: Rect,
+    state: &TuiState,
+    candidates: usize,
+    freed_bytes: usize,
+) {
+    let popup = centered_rect(area, 72, 35);
+    frame.render_widget(Clear, popup);
+    let lines = vec![
+        Line::from(Span::styled(
+            format!("Permanently delete {candidates} unchanged interior snapshot(s)?"),
+            Style::default()
+                .fg(state.palette.warn)
+                .add_modifier(Modifier::BOLD),
+        )),
+        Line::from(format!(
+            "Frees {candidates} queue slot(s) (~{}). Latest & anchor snapshots stay intact.",
+            format_bytes_compact(freed_bytes as u64)
+        )),
+        Line::from(""),
+        Line::from("Enter / y: Delete permanently    Esc / n: Cancel"),
+    ];
+    frame.render_widget(
+        Paragraph::new(lines)
+            .block(bordered_block("Confirm Queue Compaction", state))
+            .wrap(Wrap { trim: true }),
+        popup,
     );
 }
 
@@ -1280,6 +1493,8 @@ fn draw_help_overlay(frame: &mut Frame<'_>, area: Rect, state: &TuiState) {
         Line::from("  s / S          Cycle sort column / invert direction"),
         Line::from("AppWatch (1s monotonic refresh, up to 10,000 records):"),
         Line::from("  p / Space      Pause / resume auto-refresh"),
+        Line::from("  c              Toggle hide unchanged snapshots (changed only)"),
+        Line::from("  X (Shift+X)    Delete unchanged snapshots permanently (confirm)"),
         Line::from("  w / e          Export all retained records to .txt"),
         Line::from("  ↑/↓ PgUp/PgDn  Scroll history (newest always row 1)"),
         Line::from("  Esc / Back     Return to AppList"),
@@ -1623,5 +1838,73 @@ mod tests {
             Instant::now(),
         );
         assert!(matches!(controller.mode(), SessionMode::AppWatch { .. }));
+    }
+
+    #[test]
+    fn app_watch_toggles_hide_unchanged_and_confirms_purge() {
+        let mut controller = make_mock_controller();
+        controller.refresh_list_manual().unwrap();
+        let now = Instant::now();
+        controller.enter_watch(0x0200_0000, now).unwrap(); // seq 1 (anchor)
+        controller.poll_watch_now(now).unwrap(); // seq 2 (changed)
+        controller.poll_watch_now(now).unwrap(); // seq 3 (changed or identical depending on mock)
+        let mut state = TuiState::new(&TuiOptions {
+            use_color: false,
+            ascii: true,
+            show_debug: true,
+            default_output_path: None,
+            initial_conflict: None,
+        });
+
+        // Toggle changed-only filter ON and OFF with 'c'.
+        handle_key_event(
+            &mut state,
+            &mut controller,
+            KeyEvent::from(KeyCode::Char('c')),
+            now,
+        );
+        assert!(state.hide_unchanged);
+        let log_buffer = DebugLogBuffer::new(16);
+        let backend = TestBackend::new(100, 28);
+        let mut terminal = Terminal::new(backend).unwrap();
+        terminal
+            .draw(|f| draw(f, &mut state, &controller, &log_buffer))
+            .unwrap();
+        let text = buffer_text(&terminal);
+        assert!(text.contains("CHANGED ONLY"));
+        assert!(text.contains("history: retained="));
+
+        handle_key_event(
+            &mut state,
+            &mut controller,
+            KeyEvent::from(KeyCode::Char('c')),
+            now,
+        );
+        assert!(!state.hide_unchanged);
+
+        // Pressing 'X' when there are no purgeable ticks reports cleanly without overlay.
+        // If mock generates identical ticks, cancel via 'n' preserves count.
+        let before = controller.history().len();
+        handle_key_event(
+            &mut state,
+            &mut controller,
+            KeyEvent::from(KeyCode::Char('X')),
+            now,
+        );
+        if matches!(state.overlay, TuiOverlay::ConfirmPurgeUnchanged { .. }) {
+            handle_key_event(
+                &mut state,
+                &mut controller,
+                KeyEvent::from(KeyCode::Char('n')),
+                now,
+            );
+            assert_eq!(state.overlay, TuiOverlay::None);
+            assert_eq!(controller.history().len(), before);
+        } else {
+            assert!(state
+                .status_message
+                .as_deref()
+                .is_some_and(|s| s.contains("compact")));
+        }
     }
 }

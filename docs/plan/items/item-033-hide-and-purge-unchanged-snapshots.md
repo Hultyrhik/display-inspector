@@ -1,7 +1,7 @@
 # Задача 033: [Ядро / CLI / GUI] Скрытие и удаление неизменившихся снимков истории (Hide & Purge Unchanged Snapshots)
 
 - **Приоритет:** Наивысший
-- **Статус:** Not finished
+- **Статус:** Finished
 - **Зависимости:** `005`, `006`, `007`
 
 ## Цель
@@ -94,11 +94,15 @@
 - **Локализация (`RU`/`EN`):** все новые подписи, тултипы, подтверждения и уведомления поддерживают оба языка (переиспользуя существующий `Language` из `vm.lang` / `controller.language()`).
 
 ## Тестирование и критерии приёмки
-- [ ] Юнит-тесты `HistoryBuffer` в `crates/core/src/history.rs`:
+- [x] Юнит-тесты `HistoryBuffer` в `crates/core/src/history.rs`:
   - `is_record_unchanged`: опорная запись (`oldest`) всегда `false`; полностью идентичный тик `true`; тик с `vm_rss_bytes`-шумом при идентичных X11-ресурсах `true`; нетто-нулевой обмен (`+1 Pixmap, -1 Cursor`) `false`; изменение `pixmap_bytes`, `process_status`, `leak_status`, `meta` или наличие `TickEvent` → `false`.
   - `visible_indices(true)` / `visible_indices(false)`: всегда сохраняет `0` (`latest`) и `len - 1` (`anchor`), повторное переключение восстанавливает полный список.
   - `purge_unchanged`: удаляет только промежуточные неизменившиеся тики, **никогда** не трогает `latest` и `anchor`, сохраняет `delta_total_objects`, `delta_total_bytes`, `resource_deltas_at(...)` и `resource_summary()`, увеличивает `purged_unchanged_count`, освобождает слоты очереди и идемпотентна при повторном вызове.
-- [ ] Юнит-тесты `export.rs`: заголовок `.txt` включает `purged_unchanged=<N>`.
-- [ ] Юнит-тесты CLI TUI (`src/cli/tui.rs`): клавиша `c` включает/выключает скрытие (повторное нажатие возвращает все строки), сохраняет/корректно сдвигает выбор по `sequence_no`; клавиша `X` открывает подтверждение, `n`/`Esc` отменяет без потерь, `y`/`Enter` удаляет неизменившиеся снимки и обновляет статус-бар; Help overlay и footer содержат новые клавиши.
-- [ ] Юнит-тесты GUI ViewModel (`src/gui/viewmodel.rs`): переключение `hide_unchanged`, перепривязка `selected_history_index` по `sequence_no`, корректное обновление после `purge_unchanged` и пустой/неизменившийся сценарий (0 удаляемых).
-- [ ] Все проверки `./scripts/check.sh` проходят без ошибок.
+- [x] Юнит-тесты `export.rs`: заголовок `.txt` включает `purged_unchanged=<N>`.
+- [x] Юнит-тесты CLI TUI (`src/cli/tui.rs`): клавиша `c` включает/выключает скрытие (повторное нажатие возвращает все строки), сохраняет/корректно сдвигает выбор по `sequence_no`; клавиша `X` открывает подтверждение, `n`/`Esc` отменяет без потерь, `y`/`Enter` удаляет неизменившиеся снимки и обновляет статус-бар; Help overlay и footer содержат новые клавиши.
+- [x] Юнит-тесты GUI ViewModel (`src/gui/viewmodel.rs`): переключение `hide_unchanged`, перепривязка `selected_history_index` по `sequence_no`, корректное обновление после `purge_unchanged` и пустой/неизменившийся сценарий (0 удаляемых).
+- [x] Все проверки `./scripts/check.sh` проходят без ошибок.
+
+## Результаты верификации
+- `cargo fmt --all -- --check`, `cargo clippy --workspace --all-targets --all-features -- -D warnings`, `cargo clippy --all-targets --no-default-features -- -D warnings` — PASS.
+- `./scripts/check.sh` (`[1/8]`..`[8/8]`) — PASS (`bin`: 36 passed, `e2e_xvfb_leaks`: 4 passed, `display-inspector-core`: 74 passed, `fixtures_e2e`: 2 passed, `visual_capture_e2e`: 1 passed, `xvfb_integration`: 1 passed / 1 ignored, local matrix: PASS=3 SKIP=5 FAIL=0).

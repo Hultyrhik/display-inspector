@@ -195,10 +195,42 @@ impl GuiApp {
                 } => {
                     self.vm.last_history_generation = generation;
                     if entered {
+                        self.vm.hide_unchanged = false;
+                        self.vm.confirm_purge_unchanged = false;
                         if let Ok(guard) = self.worker.shared().lock() {
                             self.vm.enable_default_resource_series(&guard.history);
                         }
                     }
+                }
+                WorkerEvent::HistoryPurged { generation, report } => {
+                    self.vm.last_history_generation = generation;
+                    self.vm.confirm_purge_unchanged = false;
+                    let max_records = if let Ok(guard) = self.worker.shared().lock() {
+                        let prev_seq = self
+                            .vm
+                            .selected_history_index
+                            .and_then(|i| guard.history.get(i))
+                            .map(|r| r.sequence_no);
+                        self.vm
+                            .remap_selection_after_purge(&guard.history, prev_seq);
+                        guard.history.max_records()
+                    } else {
+                        display_inspector_core::DEFAULT_MAX_RECORDS
+                    };
+                    let bytes_txt = display_inspector_core::format_bytes_compact(
+                        report.estimated_bytes_freed as u64,
+                    );
+                    let msg = match self.vm.lang {
+                        Language::Ru => format!(
+                            "Удалено {} неизменившихся снимков — свободно {} / {} слотов (~{bytes_txt})",
+                            report.deleted_count, report.freed_slots, max_records
+                        ),
+                        Language::En => format!(
+                            "Deleted {} unchanged snapshot(s) — {} / {} free slots (~{bytes_txt})",
+                            report.deleted_count, report.freed_slots, max_records
+                        ),
+                    };
+                    self.vm.set_toast(msg, None, false);
                 }
                 WorkerEvent::ExportFinished { result } => match result {
                     Ok(report) => {

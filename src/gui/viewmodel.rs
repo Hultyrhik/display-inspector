@@ -165,6 +165,8 @@ pub struct GuiViewModel {
     pub zoom_factor: f32,
     pub show_debug_drawer: bool,
     pub show_process_drawer: bool,
+    pub hide_unchanged: bool,
+    pub confirm_purge_unchanged: bool,
     pub search_query: String,
     pub leaks_only: bool,
     pub sort_key: AppListSortKey,
@@ -195,6 +197,8 @@ impl GuiViewModel {
             zoom_factor: 1.0,
             show_debug_drawer: initial_debug,
             show_process_drawer: false,
+            hide_unchanged: false,
+            confirm_purge_unchanged: false,
             search_query: String::new(),
             leaks_only: false,
             sort_key: AppListSortKey::LeakStatus,
@@ -252,6 +256,35 @@ impl GuiViewModel {
     /// Returns breakdown inspection back to the live newest record (`index 0`).
     pub fn return_to_live(&mut self) {
         self.selected_history_index = None;
+    }
+
+    /// Toggles hiding unchanged snapshots while keeping the pinned row anchored by `sequence_no`.
+    pub fn toggle_hide_unchanged(&mut self, history: &HistoryBuffer) {
+        let prev_seq = self
+            .selected_history_index
+            .and_then(|idx| history.get(idx))
+            .map(|r| r.sequence_no);
+        self.hide_unchanged = !self.hide_unchanged;
+        self.remap_selection_after_purge(history, prev_seq);
+    }
+
+    /// Remaps `selected_history_index` by `sequence_no` after toggling filter or purging rows.
+    /// Snaps cleanly back to Live (`None`) if the previously pinned record is no longer visible.
+    pub fn remap_selection_after_purge(&mut self, history: &HistoryBuffer, prev_seq: Option<u64>) {
+        let Some(seq) = prev_seq else {
+            self.selected_history_index = None;
+            return;
+        };
+        let Some(hist_idx) = history.find_index_by_sequence(seq) else {
+            self.selected_history_index = None;
+            return;
+        };
+        if hist_idx == 0 {
+            self.selected_history_index = None;
+            return;
+        }
+        let visible = history.visible_indices(self.hide_unchanged);
+        self.selected_history_index = visible.contains(&hist_idx).then_some(hist_idx);
     }
 
     /// Resolves the currently displayed [`TickRecord`] (pinned row or newest index `0`).
@@ -488,5 +521,38 @@ mod tests {
 
         vm.toggle_sort(AppListSortKey::AppName);
         assert!(vm.sort_descending);
+    }
+
+    #[test]
+    fn hide_unchanged_and_purge_remap_selection_by_sequence() {
+        let mut history = HistoryBuffer::new(20);
+        history.record_snapshot(&make_snap(5, 1), 100, 0, Vec::new()); // seq 1 (anchor)
+        history.record_snapshot(&make_snap(5, 1), 101, 0, Vec::new()); // seq 2 (unchanged)
+        history.record_snapshot(&make_snap(8, 1), 102, 0, Vec::new()); // seq 3 (changed)
+        history.record_snapshot(&make_snap(8, 1), 103, 0, Vec::new()); // seq 4 (latest, unchanged)
+
+        let mut vm = GuiViewModel::new(Language::En, false);
+        // Pin unchanged interior seq 2 (index 2).
+        vm.pin_history_index(2, history.len());
+        vm.toggle_hide_unchanged(&history);
+        assert!(vm.hide_unchanged);
+        // Hidden row snaps cleanly to Live (None).
+        assert_eq!(vm.selected_history_index, None);
+
+        // Toggle back shows all; pin changed seq 3 (index 1).
+        vm.toggle_hide_unchanged(&history);
+        assert!(!vm.hide_unchanged);
+        vm.pin_history_index(1, history.len());
+        let prev_seq = vm
+            .selected_history_index
+            .and_then(|i| history.get(i))
+            .map(|r| r.sequence_no);
+        assert_eq!(prev_seq, Some(3));
+
+        // Purge removes seq 2; seq 3 stays at index 1.
+        let report = history.purge_unchanged();
+        assert_eq!(report.deleted_count, 1);
+        vm.remap_selection_after_purge(&history, prev_seq);
+        assert_eq!(vm.selected_history_index, Some(1));
     }
 }

@@ -18,7 +18,7 @@ use crate::export::{
     default_export_filename as make_default_filename, export_history_txt, ExportMetadata,
     ExportReport,
 };
-use crate::history::{HistoryBuffer, TickEvent, DEFAULT_MAX_RECORDS};
+use crate::history::{HistoryBuffer, HistoryCompactionReport, TickEvent, DEFAULT_MAX_RECORDS};
 use crate::i18n::Language;
 use crate::leak::{LeakDetector, LeakDetectorConfig, WatchLifecycleEvent};
 use crate::model::{
@@ -606,6 +606,21 @@ impl<B: DisplayBackend> SessionController<B> {
         );
         meta.disconnect_note = self.last_disconnect_note.clone();
         export_history_txt(path, &self.history, &meta)
+    }
+
+    /// Permanently removes strictly interior unchanged snapshots from the history queue
+    /// and logs compaction metrics to the debug log buffer.
+    pub fn purge_unchanged_history(&mut self) -> HistoryCompactionReport {
+        let report = self.history.purge_unchanged();
+        tracing::info!(
+            deleted = report.deleted_count,
+            remaining = report.remaining_records,
+            freed_slots = report.freed_slots,
+            estimated_bytes_freed = report.estimated_bytes_freed,
+            purged_total = self.history.purged_unchanged_count(),
+            "history buffer compacted (purged unchanged snapshots)"
+        );
+        report
     }
 }
 

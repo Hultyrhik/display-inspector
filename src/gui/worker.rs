@@ -14,8 +14,9 @@ use std::time::{Duration, Instant};
 
 use display_inspector_core::{
     current_local_timestamp, AppDetailedSnapshot, ClientListSnapshot, ConnectionTarget,
-    DisplayServerInfo, ErrorReport, ExportReport, HistoryBuffer, Language, SessionController,
-    SessionMode, SystemDisplayProfile, TimestampInfo, WatchState, X11Backend, DEFAULT_MAX_RECORDS,
+    DisplayServerInfo, ErrorReport, ExportReport, HistoryBuffer, HistoryCompactionReport, Language,
+    SessionController, SessionMode, SystemDisplayProfile, TimestampInfo, WatchState, X11Backend,
+    DEFAULT_MAX_RECORDS,
 };
 
 const CMD_CHANNEL_CAP: usize = 32;
@@ -30,6 +31,7 @@ pub enum WorkerCommand {
     ExitWatch,
     PauseWatch,
     ResumeWatch,
+    PurgeUnchangedHistory,
     ExportHistoryTxt { path: Option<PathBuf> },
     RefreshSystemProfile,
     Shutdown,
@@ -44,6 +46,10 @@ pub enum WorkerEvent {
     WatchUpdated {
         generation: u64,
         entered: bool,
+    },
+    HistoryPurged {
+        generation: u64,
+        report: HistoryCompactionReport,
     },
     ExportFinished {
         result: Result<ExportReport, ErrorReport>,
@@ -368,6 +374,17 @@ fn worker_loop(
                         let _ = event_tx.try_send(WorkerEvent::WatchUpdated {
                             generation: gen,
                             entered: false,
+                        });
+                        ctx.request_repaint();
+                    }
+                }
+                WorkerCommand::PurgeUnchangedHistory => {
+                    if let Some(ctrl) = controller.as_mut() {
+                        let report = ctrl.purge_unchanged_history();
+                        let gen = sync_watch_header_and_latest(&shared, ctrl, false);
+                        let _ = event_tx.try_send(WorkerEvent::HistoryPurged {
+                            generation: gen,
+                            report,
                         });
                         ctx.request_repaint();
                     }
