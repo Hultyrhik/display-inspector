@@ -1,7 +1,7 @@
 # Задача 010: [Диагностика / Тестирование] Интерактивный генератор эталонных утечек и тестовых сценариев (`demo-leak`) и расширенный E2E-стенд под `Xvfb`
 
 - **Приоритет:** Наивысший
-- **Статус:** Not finished
+- **Статус:** Finished
 - **Зависимости:** `004`, `006`, `007`, `026`
 - **Блокирует:** `008` (выполняется перед `008`, чтобы релизный CI с версии `0.1` гонял полноценный E2E-тест утечек!)
 
@@ -32,7 +32,21 @@
      3. Контрольный тест чистого клиента (`demo-leak --cleanup`) → после выхода `OrphanedLeak` отсутствует (`0` ложных срабатываний).
 
 ## Критерии приёмки
-- [ ] `display-inspector demo-leak --resource cursor --count 25 --rate 5` наглядно отображается в CLI и GUI как клиент `display-inspector-demo-leak` с ежесекундным ростом `Cursor`.
-- [ ] Защитные лимиты (`--count`, память пиксмапов) протестированы юнит-тестами и предотвращают перегрузку X-сервера.
-- [ ] Режим `--retain-after-exit` гарантированно воспроизводит `OrphanedLeak` после завершения процесса, а `--cleanup-xid` позволяет тут же убрать тестовый мусор.
-- [ ] Все 3 E2E-сценария под `Xvfb` и `./scripts/check.sh` проходят без ошибок.
+- [x] `display-inspector demo-leak --resource cursor --count 25 --rate 5` наглядно отображается в CLI и GUI как клиент `display-inspector-demo-leak` с ежесекундным ростом `Cursor`.
+- [x] Защитные лимиты (`--count`, память пиксмапов) протестированы юнит-тестами и предотвращают перегрузку X-сервера.
+- [x] Режим `--retain-after-exit` гарантированно воспроизводит `OrphanedLeak` после завершения процесса, а `--cleanup-xid` позволяет тут же убрать тестовый мусор.
+- [x] Все 3 E2E-сценария под `Xvfb` и `./scripts/check.sh` проходят без ошибок.
+
+## Результаты выполнения и верификации
+- **Единый движок (`crates/core/src/fixtures.rs`, `crates/core/src/lib.rs`, `crates/core/src/backend.rs`):**
+  - Добавлены `DemoLeakResource` (`cursor`/`pixmap`/`gc`/`window`/`mixed`), `DemoLeakConfig`, `DemoLeakSummary`, `demo_leak_pacing`, `run_demo_leak` и константа `DEMO_LEAK_APP_NAME = "display-inspector-demo-leak"` (100% DRY поверх `fixtures.rs`, повторное использование `DEFAULT_MAX_OBJECTS`, `DEFAULT_MAX_PIXMAP_BYTES`, `DEFAULT_MAX_HOLD_MS`, `generate_test_pattern_bgra`, `draw_pattern_to_drawable`, `cleanup_retained_client`, `load_xauth_credentials`).
+  - Реализованы: визуальная отрисовка паттернов для `Pixmap`/`Window` (половина дубликатов предупредительных полос для кластеризации утечек), UTF-8 `_NET_WM_NAME` + `WM_CLASS` + `_NET_WM_PID`, режим пауз `--staircase-interval-secs`, безопасная передача сокета `--inherit-fd-seconds` через `OwnedFd::try_clone_to_owned()` + `Stdio::from(fd)` (0 строк `unsafe`), `--retain-after-exit` с предупреждением и командой `--cleanup-xid`, обработка `SIGINT`/`SIGTERM` с немедленной очисткой в обычном режиме.
+- **CLI-подкоманда (`src/cli/args.rs`, `src/cli/mod.rs`):**
+  - Добавлена подкоманда `display-inspector demo-leak` со всеми флагами (`--resource`, `--count`, `--rate`, `--staircase-interval-secs`, `--hold-seconds`, `--pixmap-size`, `--retain-after-exit`, `--inherit-fd-seconds`, `--cleanup`, `--allow-large`, `--cleanup-xid`, скрытый `--internal-hold-fd-seconds`).
+  - Построчный вывод с локальными таймстампами `YYYY-MM-DD HH:MM:SS`, `PID`, `Client ID (XID base)` и готовой командой `display-inspector -a display-inspector --pid <PID>` (или `--id <XID>`).
+- **E2E-стенд под `Xvfb` (`tests/e2e_xvfb_leaks.rs`):**
+  - 4 сценария: `e2e_demo_leak_live_cursor_growth`, `e2e_demo_leak_retain_after_exit_and_cleanup`, `e2e_demo_leak_cleanup_control_no_false_positives`, `e2e_demo_leak_inherit_fd_auto_expires` (в CI или при `DISPLAY_INSPECTOR_REQUIRE_XVFB=1` отсутствие `Xvfb` валит тест; локально в песочнице без UNIX-listener корректно пропускается с предупреждением).
+  - При первом реальном прогоне под `Xvfb` выявлены и исправлены: (1) баг условия `created_total < batch_end` в `run_demo_leak`, из-за которого при `burst_size == 1` не выполнялась задержка `--rate` (исправлено на `created_total < config.count`); (2) переиспользование освободившегося XID-слота подключением инспектора (`is_self == true`) в контрольном тесте `--cleanup`.
+- **Проверки:**
+  - `DISPLAY_INSPECTOR_REQUIRE_XVFB=1 cargo test --test e2e_xvfb_leaks -- --nocapture` — **PASS** (4/4 под реальным `Xvfb`, 5.30s).
+  - `./scripts/check.sh` — **PASS** (8/8 шагов: `fmt`, `clippy --all-features`, `clippy --no-default-features`, все тесты workspace, гигиена/ссылки, `shellcheck`, `virtual-lab --dry-run`, пересборка `bin/display-inspector`, `smoke-run.sh`).

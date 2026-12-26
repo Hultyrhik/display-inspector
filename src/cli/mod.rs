@@ -21,13 +21,14 @@ use clap::error::ErrorKind;
 use clap::Parser;
 use display_inspector_core::{
     app_version, cleanup_retained_client, current_local_timestamp, format_bytes_compact,
-    format_client_id, init_logging, run_test_app, sanitize_display_text, t, ConnectionTarget,
-    DebugLogBuffer, DisplayBackend, ElementLeakTracker, InspectorError, Language, LeakStatus,
-    LogLevel, SessionController, SystemDisplayProfile, TestAppConfig, TestAppScenario, TextKey,
-    VisualCaptureConfig, X11Backend, DEFAULT_LOG_CAPACITY,
+    format_client_id, init_logging, run_demo_leak, run_test_app, sanitize_display_text, t,
+    ConnectionTarget, DebugLogBuffer, DemoLeakConfig, DemoLeakResource, DisplayBackend,
+    ElementLeakTracker, InspectorError, Language, LeakStatus, LogLevel, SessionController,
+    SystemDisplayProfile, TestAppConfig, TestAppScenario, TextKey, VisualCaptureConfig, X11Backend,
+    DEFAULT_LOG_CAPACITY,
 };
 
-use args::{generate_completions, generate_manpage, Cli, Commands, TestAppArgs};
+use args::{generate_completions, generate_manpage, Cli, Commands, DemoLeakArgs, TestAppArgs};
 use match_app::{match_app_in_snapshot, AppMatchOutcome, AppMatchQuery};
 use render_once::{
     write_app_detail_once, write_client_list_once, write_conflict_table, write_not_found_report,
@@ -110,6 +111,10 @@ pub fn run(args: &[String], lang: Language) -> ExitCode {
 
     if let Some(Commands::TestApp(ref sub)) = cli.command {
         return run_test_app_subcommand(sub, cli.display.clone(), cli.debug, lang);
+    }
+
+    if let Some(Commands::DemoLeak(ref sub)) = cli.command {
+        return run_demo_leak_subcommand(sub, cli.display.clone(), cli.debug, lang);
     }
 
     #[cfg(feature = "gui")]
@@ -524,6 +529,95 @@ fn run_test_app_subcommand(
             let _ = write_stdout_safe(&summary.format_human());
             ExitCode::SUCCESS
         }
+        Err(err) => {
+            let report = err.to_report(lang);
+            let _ = write_stderr_safe(&report.format_human(lang, debug));
+            ExitCode::FAILURE
+        }
+    }
+}
+
+fn run_demo_leak_subcommand(
+    sub: &DemoLeakArgs,
+    display: Option<String>,
+    debug: bool,
+    lang: Language,
+) -> ExitCode {
+    if let Some(hold_secs) = sub.internal_hold_fd_seconds {
+        let shutdown = register_shutdown_signals()
+            .unwrap_or_else(|_| std::sync::Arc::new(std::sync::atomic::AtomicBool::new(false)));
+        let deadline = Instant::now() + std::time::Duration::from_secs(hold_secs);
+        while !shutdown.load(std::sync::atomic::Ordering::Relaxed) {
+            let remaining = deadline.saturating_duration_since(Instant::now());
+            if remaining.is_zero() {
+                break;
+            }
+            std::thread::sleep(remaining.min(std::time::Duration::from_millis(50)));
+        }
+        return ExitCode::SUCCESS;
+    }
+
+    if let Some(xid) = sub.cleanup_xid {
+        match cleanup_retained_client(display.as_deref(), xid) {
+            Ok(()) => {
+                let _ = write_stdout_safe(&format!(
+                    "[{}] Cleaned up retained client slot {} on display {}\n",
+                    current_local_timestamp().local_formatted,
+                    format_client_id(xid),
+                    display.as_deref().unwrap_or("<env>")
+                ));
+                return ExitCode::SUCCESS;
+            }
+            Err(err) => {
+                let report = err.to_report(lang);
+                let _ = write_stderr_safe(&report.format_human(lang, debug));
+                return ExitCode::FAILURE;
+            }
+        }
+    }
+
+    let Some(resource) = DemoLeakResource::parse(&sub.resource) else {
+        let err = InspectorError::Config {
+            detail: format!(
+                "unknown demo-leak --resource '{}' (expected: cursor, pixmap, gc, window, mixed)",
+                sub.resource
+            ),
+        };
+        let report = err.to_report(lang);
+        let _ = write_stderr_safe(&report.format_human(lang, debug));
+        return ExitCode::from(2);
+    };
+
+    let cfg = DemoLeakConfig {
+        display,
+        resource,
+        count: sub.count,
+        rate: sub.rate,
+        pixmap_width: sub.pixmap_size.0,
+        pixmap_height: sub.pixmap_size.1,
+        staircase_interval_secs: sub.staircase_interval_secs,
+        hold_seconds: sub.hold_seconds,
+        retain_after_exit: sub.retain_after_exit,
+        inherit_fd_seconds: sub.inherit_fd_seconds,
+        cleanup: sub.cleanup,
+        allow_large: sub.allow_large,
+    };
+
+    let shutdown = match register_shutdown_signals() {
+        Ok(flag) => flag,
+        Err(err) => {
+            let report = InspectorError::io("register signal handlers", None, err).to_report(lang);
+            let _ = write_stderr_safe(&report.format_human(lang, debug));
+            return ExitCode::FAILURE;
+        }
+    };
+
+    let mut on_line = |line: &str| {
+        let _ = write_stdout_safe(&format!("{line}\n"));
+    };
+
+    match run_demo_leak(&cfg, &shutdown, &mut on_line) {
+        Ok(_summary) => ExitCode::SUCCESS,
         Err(err) => {
             let report = err.to_report(lang);
             let _ = write_stderr_safe(&report.format_human(lang, debug));

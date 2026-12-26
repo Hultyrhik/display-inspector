@@ -43,9 +43,11 @@ pub use export::{
     ExportMetadata, ExportReport,
 };
 pub use fixtures::{
-    cleanup_retained_client, generate_test_pattern_bgra, run_blackhole_timeout_probe, run_test_app,
-    sanitize_display_text, TestAppCategory, TestAppConfig, TestAppRunSummary, TestAppScenario,
-    DEFAULT_MAX_HOLD_MS, DEFAULT_MAX_OBJECTS, DEFAULT_MAX_PIXMAP_BYTES,
+    cleanup_retained_client, demo_leak_pacing, generate_test_pattern_bgra,
+    run_blackhole_timeout_probe, run_demo_leak, run_test_app, sanitize_display_text,
+    DemoLeakConfig, DemoLeakResource, DemoLeakSummary, TestAppCategory, TestAppConfig,
+    TestAppRunSummary, TestAppScenario, DEFAULT_MAX_HOLD_MS, DEFAULT_MAX_HOLD_SECS,
+    DEFAULT_MAX_OBJECTS, DEFAULT_MAX_PIXMAP_BYTES, DEMO_LEAK_APP_NAME,
 };
 pub use history::{
     validate_max_records, HistoryBuffer, ProcessStaticMeta, ResourceHistoryStats, ResourceTypeId,

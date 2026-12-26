@@ -54,7 +54,7 @@ impl From<ShellArg> for Shell {
     version = app_version(),
     about = "Linux display server resource inspector and leak detector",
     long_about = "Inspect X11/XWayland clients, detect live and post-exit resource leaks, monitor 1-second history (up to 10,000 records), and export diagnostic reports.",
-    after_help = "Examples:\n  display-inspector\n  display-inspector -a firefox\n  display-inspector -a firefox --once\n  display-inspector --leaks-only --once\n  display-inspector -a demo --pid 12345 -o report.txt\n  display-inspector --system-info --debug\n  display-inspector --probe-display --display :99\n  display-inspector completions bash"
+    after_help = "Examples:\n  display-inspector\n  display-inspector -a firefox\n  display-inspector -a firefox --once\n  display-inspector --leaks-only --once\n  display-inspector -a demo --pid 12345 -o report.txt\n  display-inspector demo-leak --resource cursor --count 25 --rate 5\n  display-inspector --system-info --debug\n  display-inspector --probe-display --display :99\n  display-inspector completions bash"
 )]
 pub struct Cli {
     /// Case-insensitive application selector (matches app name, WM_CLASS, exe basename, or window title).
@@ -149,6 +149,67 @@ pub enum Commands {
     /// Run built-in valid, leaking, or invalid test fixture applications.
     #[command(name = "test-app")]
     TestApp(TestAppArgs),
+
+    /// Interactive generator of reproducible resource leaks and clean control clients.
+    #[command(name = "demo-leak")]
+    DemoLeak(DemoLeakArgs),
+}
+
+/// Arguments for the interactive `demo-leak` generator subcommand (task 010).
+#[derive(Debug, Clone, Args)]
+pub struct DemoLeakArgs {
+    /// Resource kind to create (cursor, pixmap, gc, window, mixed).
+    #[arg(long = "resource", value_name = "KIND", default_value = "cursor")]
+    pub resource: String,
+
+    /// Total number of test objects to create (safety cap: 2000 unless --allow-large).
+    #[arg(long = "count", value_name = "N", default_value_t = 30)]
+    pub count: u32,
+
+    /// Creation rate in objects per second (0 = instant burst).
+    #[arg(long = "rate", value_name = "N", default_value_t = 5)]
+    pub rate: u32,
+
+    /// Optional staircase interval in seconds (creates bursts separated by pauses).
+    #[arg(long = "staircase-interval-secs", value_name = "S")]
+    pub staircase_interval_secs: Option<u64>,
+
+    /// How many seconds to hold the connection open after creating resources.
+    #[arg(long = "hold-seconds", value_name = "S", default_value_t = 5)]
+    pub hold_seconds: u64,
+
+    /// Pixmap dimensions formatted as WxH (e.g. 64x64, 128x128).
+    #[arg(
+        long = "pixmap-size",
+        value_name = "WxH",
+        default_value = "64x64",
+        value_parser = parse_dimensions
+    )]
+    pub pixmap_size: (u16, u16),
+
+    /// Call SetCloseDownMode(RetainPermanent) so resources survive after process exit.
+    #[arg(long = "retain-after-exit")]
+    pub retain_after_exit: bool,
+
+    /// Spawn a bounded helper holding the inherited X11 socket FD open for S seconds after exit.
+    #[arg(long = "inherit-fd-seconds", value_name = "S")]
+    pub inherit_fd_seconds: Option<u64>,
+
+    /// Healthy control mode: explicitly free all created resources before exiting.
+    #[arg(long = "cleanup")]
+    pub cleanup: bool,
+
+    /// Allow exceeding safety limits (--count, pixmap bytes, hold/inherit-fd seconds).
+    #[arg(long = "allow-large")]
+    pub allow_large: bool,
+
+    /// Clean up a retained client slot by XID base (hex like 0x00400000 or decimal).
+    #[arg(long = "cleanup-xid", value_name = "XID", value_parser = parse_u32_hex_or_dec)]
+    pub cleanup_xid: Option<u32>,
+
+    /// Internal helper flag holding inherited stdin FD open for S seconds.
+    #[arg(long = "internal-hold-fd-seconds", value_name = "S", hide = true)]
+    pub internal_hold_fd_seconds: Option<u64>,
 }
 
 /// Arguments for the `test-app` fixture subcommand.
@@ -392,5 +453,69 @@ mod tests {
         assert!(help.contains("--system-info"));
         assert!(help.contains("--app"));
         assert!(help.contains("completions"));
+        assert!(help.contains("demo-leak"));
+    }
+
+    #[test]
+    fn parses_demo_leak_defaults_and_full_flags() {
+        let cli_def = parse(&["demo-leak"]).unwrap();
+        let Some(Commands::DemoLeak(def)) = cli_def.command else {
+            panic!("expected DemoLeak subcommand");
+        };
+        assert_eq!(def.resource, "cursor");
+        assert_eq!(def.count, 30);
+        assert_eq!(def.rate, 5);
+        assert_eq!(def.hold_seconds, 5);
+        assert_eq!(def.pixmap_size, (64, 64));
+        assert!(!def.retain_after_exit);
+        assert!(!def.cleanup);
+        assert!(!def.allow_large);
+        assert_eq!(def.staircase_interval_secs, None);
+        assert_eq!(def.inherit_fd_seconds, None);
+        assert_eq!(def.cleanup_xid, None);
+
+        let cli_full = parse(&[
+            "demo-leak",
+            "--display",
+            ":99",
+            "--resource",
+            "pixmap",
+            "--count",
+            "20",
+            "--rate",
+            "10",
+            "--staircase-interval-secs",
+            "4",
+            "--hold-seconds",
+            "8",
+            "--pixmap-size",
+            "128x96",
+            "--retain-after-exit",
+            "--inherit-fd-seconds",
+            "6",
+            "--cleanup",
+            "--allow-large",
+        ])
+        .unwrap();
+        assert_eq!(cli_full.display.as_deref(), Some(":99"));
+        let Some(Commands::DemoLeak(full)) = cli_full.command else {
+            panic!("expected DemoLeak subcommand");
+        };
+        assert_eq!(full.resource, "pixmap");
+        assert_eq!(full.count, 20);
+        assert_eq!(full.rate, 10);
+        assert_eq!(full.staircase_interval_secs, Some(4));
+        assert_eq!(full.hold_seconds, 8);
+        assert_eq!(full.pixmap_size, (128, 96));
+        assert!(full.retain_after_exit);
+        assert_eq!(full.inherit_fd_seconds, Some(6));
+        assert!(full.cleanup);
+        assert!(full.allow_large);
+
+        let cli_clean = parse(&["demo-leak", "--cleanup-xid", "0x00400000"]).unwrap();
+        let Some(Commands::DemoLeak(clean)) = cli_clean.command else {
+            panic!("expected DemoLeak subcommand");
+        };
+        assert_eq!(clean.cleanup_xid, Some(0x0040_0000));
     }
 }

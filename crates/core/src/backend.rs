@@ -1347,7 +1347,7 @@ impl DisplayBackend for MockBackend {
     }
 }
 
-fn load_xauth_credentials(
+pub(crate) fn load_xauth_credentials(
     explicit_path: Option<&Path>,
     family: Family,
     address: &[u8],
@@ -1481,7 +1481,11 @@ fn parse_wm_class(bytes: &[u8]) -> Option<(String, String)> {
     }
 }
 
-fn map_connect_error(err: ConnectError, target: &str, timeout_ms: u64) -> InspectorError {
+pub(crate) fn map_connect_error(
+    err: ConnectError,
+    target: &str,
+    timeout_ms: u64,
+) -> InspectorError {
     match err {
         ConnectError::SetupAuthenticate(auth) => InspectorError::Auth {
             target: target.to_owned(),
