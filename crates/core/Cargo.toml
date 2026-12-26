@@ -1,0 +1,16 @@
+[package]
+name = "display-inspector-core"
+description = "UI-independent core library for display-inspector (errors, logging ring buffer, i18n, and future collector/session logic)"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+repository.workspace = true
+authors.workspace = true
+
+[dependencies]
+thiserror.workspace = true
+tracing.workspace = true
+
+[lints]
+workspace = true

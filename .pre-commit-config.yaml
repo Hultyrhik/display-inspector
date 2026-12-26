@@ -1,0 +1,9 @@
+repos:
+  - repo: local
+    hooks:
+      - id: display-inspector-check
+        name: display-inspector quality suite (fmt, clippy, test, hygiene, shellcheck)
+        entry: ./scripts/check.sh
+        language: system
+        pass_filenames: false
+        always_run: true

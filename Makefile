@@ -1,6 +1,7 @@
-.PHONY: install-dependencies check-dependencies
+.PHONY: check fmt lint test build deb install-hooks install-dependencies check-dependencies
 
 SUDO := $(shell if [ "$$(id -u)" -ne 0 ]; then echo sudo; fi)
+CARGO := $(shell if command -v cargo >/dev/null 2>&1; then echo cargo; elif [ -x "$$HOME/.cargo/bin/cargo" ]; then echo "$$HOME/.cargo/bin/cargo"; else echo cargo; fi)
 
 APT_PACKAGES := \
 	build-essential \
@@ -32,6 +33,35 @@ APT_PACKAGES := \
 	zig
 
 CARGO_TOOLS := cargo-zigbuild cargo-deny
+
+check:
+	./scripts/check.sh
+
+fmt:
+	$(CARGO) fmt --all
+
+lint:
+	$(CARGO) clippy --workspace --all-targets --all-features -- -D warnings
+	$(CARGO) clippy --all-targets --no-default-features -- -D warnings
+
+test:
+	$(CARGO) test --workspace --all-targets --all-features
+
+build:
+	$(CARGO) build --release --all-features
+
+deb:
+	@echo "Note: .deb packaging (glibc <= 2.28, dpkg-deb --root-owner-group -Zxz) will be implemented in task 008."
+	@exit 1
+
+install-hooks:
+	@chmod +x .githooks/pre-commit scripts/*.sh
+	@if command -v pre-commit >/dev/null 2>&1; then \
+		pre-commit install; \
+	else \
+		git config core.hooksPath .githooks; \
+		echo "Installed fallback git hook via core.hooksPath=.githooks"; \
+	fi
 
 install-dependencies:
 	$(SUDO) apt-get update

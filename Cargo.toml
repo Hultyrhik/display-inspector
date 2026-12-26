@@ -1,0 +1,58 @@
+[workspace]
+resolver = "2"
+members = [".", "crates/core"]
+default-members = ["."]
+
+[workspace.package]
+version = "0.1.0"
+edition = "2021"
+rust-version = "1.82"
+license = "MIT"
+repository = "https://github.com/hulty/display-inspector"
+authors = ["display-inspector contributors"]
+
+[workspace.dependencies]
+display-inspector-core = { path = "crates/core" }
+thiserror = "2"
+tracing = { version = "0.1", default-features = false, features = ["std"] }
+
+[workspace.lints.rust]
+unsafe_code = "deny"
+
+[workspace.lints.clippy]
+all = { level = "warn", priority = -1 }
+unwrap_used = "deny"
+expect_used = "deny"
+checked_conversions = "warn"
+undocumented_unsafe_blocks = "deny"
+
+[package]
+name = "display-inspector"
+description = "Linux display server resource inspector and leak detector (CLI, TUI, GUI in a single binary)"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+repository.workspace = true
+authors.workspace = true
+
+[[bin]]
+name = "display-inspector"
+path = "src/main.rs"
+
+[features]
+default = ["gui"]
+gui = []
+
+[dependencies]
+display-inspector-core.workspace = true
+tracing.workspace = true
+
+[lints]
+workspace = true
+
+[profile.release]
+lto = "thin"
+codegen-units = 1
+strip = "symbols"
+overflow-checks = true

@@ -1,0 +1,5 @@
+#!/usr/bin/env bash
+set -euo pipefail
+
+# Fallback git pre-commit hook (used when Python pre-commit is not installed).
+exec "$(git rev-parse --show-toplevel)/scripts/check.sh"

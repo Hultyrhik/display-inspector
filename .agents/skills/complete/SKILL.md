@@ -92,4 +92,3 @@ Only when the task is 100% finished and all relevant checks/tests pass:
 2. Save any lasting architectural notes, decisions, or verification results into the task's doc in `docs/plan/items/item-*.md`.
 3. Update `docs/plan/README.md`: change the task's status to `Finished` and move its row from `Предстоящие задачи (Coming Tasks)` to `Выполненные задачи (Finished Tasks)`.
 4. Delete `.agents/tmp/notes-*.md` and `.agents/tmp/complete-state.md`.
-

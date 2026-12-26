@@ -1,7 +1,7 @@
 # Задача 003: [Инфраструктура / Фундамент] Каркас Rust, bootstrap среды, строгие линтеры, базовый `InspectorError`, `tracing`-буфер и i18n-ключи
 
 - **Приоритет:** Критический
-- **Статус:** Not finished
+- **Статус:** Finished
 - **Зависимости:** `002`
 
 ## Цель
@@ -52,11 +52,27 @@
 - Обновить `.gitignore`: исключить `.agents/tmp/`, `*.deb`, `*.changes`, `*.buildinfo`, `dist/`, `*.tar.gz` артефакты сборки, временные файлы экспорта и логи.
 
 ## Критерии приёмки
-- [ ] Каркас Rust-проекта собирается с `--all-features` и с `--no-default-features` без единого предупреждения.
-- [ ] Юнит-тесты покрывают форматирование 3-блочного `ErrorReport`, кольцевой `DebugLogBuffer`, выбор языка `Language` (RU/EN) и `app_version()`.
-- [ ] `scripts/bootstrap-dev.sh`, `scripts/check.sh`, `.pre-commit-config.yaml`, `.githooks/pre-commit` и `Makefile` созданы, исполняемы и проходят на 100%.
-- [ ] `.gitignore` обновлён, а протокол `.agents/skills/complete/SKILL.md` согласован с `./scripts/check.sh`.
+- [x] Каркас Rust-проекта собирается с `--all-features` и с `--no-default-features` без единого предупреждения.
+- [x] Юнит-тесты покрывают форматирование 3-блочного `ErrorReport`, кольцевой `DebugLogBuffer`, выбор языка `Language` (RU/EN) и `app_version()`.
+- [x] `scripts/bootstrap-dev.sh`, `scripts/check.sh`, `.pre-commit-config.yaml`, `.githooks/pre-commit` и `Makefile` созданы, исполняемы и проходят на 100%.
+- [x] `.gitignore` обновлён, а протокол `.agents/skills/complete/SKILL.md` согласован с `./scripts/check.sh`.
 
 ## Проверка
 - Выполнить `./scripts/check.sh` (или `make check`) — код возврата `0`.
 - Выполнить `pre-commit run --all-files` (или `.githooks/pre-commit`) и убедиться в прохождении всех проверок.
+
+## Итоги реализации и заметки
+- **Структура workspace (ADR-001):**
+  - Корневой пакет `display-inspector` (`Cargo.toml`, `version = "0.1.0"`, `edition = "2021"`, `rust-version = "1.82"`, `default = ["gui"]`, `gui = []`) содержит тонкие оболочки `src/main.rs`, `src/cli/mod.rs` и `src/gui/mod.rs` (`#[cfg(feature = "gui")]`).
+  - Отдельный крейт `display-inspector-core` (`crates/core/Cargo.toml`) не имеет UI-зависимостей (только `thiserror` и `tracing` с `default-features = false, features = ["std"]`).
+- **Инжект версии (ADR-007):** `display_inspector_core::app_version()` читает `option_env!("DISPLAY_INSPECTOR_VERSION")` с fallback на `CARGO_PKG_VERSION` через чистый хелпер `resolve_version`.
+- **Сквозной фундамент надёжности (ADR-006):**
+  - `crates/core/src/error.rs`: `ErrorCode`, `InspectorError`, `ErrorReport::format_human` (3 блока: что произошло / вероятная причина / как исправить + опциональная техническая деталь).
+  - `crates/core/src/logging.rs`: потокобезопасный `DebugLogBuffer` (по умолчанию 1000 событий, newest-first, опциональный `--log-file`) и лёгкий `RingLogSubscriber` для `tracing` без записи в `stdout`/`stderr`.
+  - `crates/core/src/i18n.rs`: `Language::{En, Ru}` с POSIX-приоритетом `LC_ALL` → `LC_MESSAGES` → `LANG` и исчерпывающим словарём `TextKey`.
+- **Строгие линтеры и профиль release:** `[workspace.lints.rust] unsafe_code = "deny"`, `[workspace.lints.clippy] all = "warn", unwrap_used = "deny", expect_used = "deny", checked_conversions = "warn", undocumented_unsafe_blocks = "deny"`; в `clippy.toml` включены `allow-unwrap-in-tests` и `allow-expect-in-tests`.
+- **Проверенные команды (2026-12-26):**
+  - `./scripts/check.sh` — PASS (`cargo fmt --check`, `cargo clippy --all-features`, `cargo clippy --no-default-features`, 15/15 unit-тестов, гигиена файлов/TOML/JSON/YAML/ссылок, `shellcheck` на 4 скриптах).
+  - `pre-commit run --all-files` — PASS.
+  - `./scripts/bootstrap-dev.sh` — PASS.
+  - Исправлены ранее существовавшие мелочи гигиены: trailing whitespace в `LICENSE` (строка 3) и лишняя пустая строка в конце `.agents/skills/complete/SKILL.md`.
