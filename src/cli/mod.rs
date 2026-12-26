@@ -5,6 +5,7 @@
 //! shell completions, manpage generation, and all core diagnostic subcommands.
 
 pub mod args;
+pub mod doctor;
 pub mod match_app;
 pub mod render_once;
 pub mod terminal;
@@ -118,6 +119,17 @@ pub fn run(args: &[String], lang: Language) -> ExitCode {
 
     if let Some(Commands::DemoLeak(ref sub)) = cli.command {
         return run_demo_leak_subcommand(sub, cli.display.clone(), cli.debug, lang);
+    }
+
+    if let Some(Commands::Doctor(ref sub)) = cli.command {
+        return doctor::run_doctor_subcommand(
+            sub,
+            cli.display.clone(),
+            cli.xauthority.clone(),
+            cli.ascii,
+            cli.color.into(),
+            lang,
+        );
     }
 
     #[cfg(feature = "gui")]

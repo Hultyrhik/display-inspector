@@ -8,8 +8,9 @@ use std::path::PathBuf;
 use std::time::{Duration, Instant};
 
 use display_inspector_core::{
-    AppListSortKey, BaselineSnapshot, DataSourceRecord, ErrorReport, HistoryBuffer, InfoCategory,
-    Language, ResourceKind, ResourceTypeId, SourceAccessStatus, SystemDisplayProfile, TickRecord,
+    run_environment_doctor, AppListSortKey, BaselineSnapshot, DataSourceRecord, DoctorOptions,
+    DoctorReport, ErrorReport, HistoryBuffer, InfoCategory, Language, ResourceKind, ResourceTypeId,
+    SourceAccessStatus, SystemDisplayProfile, TickRecord,
 };
 
 use super::fonts::{clamp_zoom, step_zoom, DEFAULT_ZOOM_FACTOR};
@@ -135,6 +136,8 @@ pub struct SystemDisplayUiState {
     pub expanded_categories: BTreeSet<InfoCategory>,
     /// Whether the contextual `Explanation` column is shown in Tab 2 tables (default `true`).
     pub show_explanations: bool,
+    /// Cached result of the last non-intrusive `System Doctor` check (task 021).
+    pub doctor_report: Option<DoctorReport>,
 }
 
 impl Default for SystemDisplayUiState {
@@ -149,11 +152,20 @@ impl Default for SystemDisplayUiState {
             status_filter: SourceStatusFilter::All,
             expanded_categories,
             show_explanations: true,
+            doctor_report: None,
         }
     }
 }
 
 impl SystemDisplayUiState {
+    /// Runs the non-intrusive `System Doctor` check (no live X11 round-trip to keep UI responsive).
+    pub fn run_doctor(&mut self, lang: Language) {
+        self.doctor_report = Some(run_environment_doctor(&DoctorOptions {
+            lang,
+            probe_server: false,
+            ..Default::default()
+        }));
+    }
     /// Expands all category sections.
     pub fn expand_all(&mut self) {
         for cat in InfoCategory::ALL {

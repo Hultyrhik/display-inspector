@@ -7,12 +7,12 @@ use display_inspector_core::{
     explain_display_env, explain_display_process, explain_display_socket, explain_dri_node,
     explain_font_item, explain_framebuffer, explain_gpu_adapter, explain_gui_library,
     explain_os_field, explain_security_field, explain_source_status, format_bytes_compact,
-    format_client_id, format_delta_pct, format_list_diff_summary, format_number_spaced,
-    format_signed_i64, t, AppListSortKey, AppResourceSummary, BaselineResourceEntry,
-    BaselineSnapshot, DebugLogBuffer, InfoCategory, Language, LeakStatus, LogLevel,
-    ResourceBreakdownRow, ServerHealthLevel, ServerHealthSnapshot, SessionMode, SourceAccessStatus,
-    SystemDisplayProfile, TextKey, WatchState, XidSpaceInfo, CLIENT_XID_CRITICAL_PCT,
-    CLIENT_XID_WARNING_PCT, DEFAULT_MAX_RECORDS,
+    format_client_id, format_delta_pct, format_doctor_text, format_list_diff_summary,
+    format_number_spaced, format_signed_i64, t, AppListSortKey, AppResourceSummary,
+    BaselineResourceEntry, BaselineSnapshot, DebugLogBuffer, DoctorOverallStatus, DoctorStatus,
+    InfoCategory, Language, LeakStatus, LogLevel, ResourceBreakdownRow, ServerHealthLevel,
+    ServerHealthSnapshot, SessionMode, SourceAccessStatus, SystemDisplayProfile, TextKey,
+    WatchState, XidSpaceInfo, CLIENT_XID_CRITICAL_PCT, CLIENT_XID_WARNING_PCT, DEFAULT_MAX_RECORDS,
 };
 use egui::{Color32, CornerRadius, Frame, Rect, RichText, ScrollArea, Stroke, Ui};
 
@@ -20,8 +20,8 @@ use super::fonts::format_zoom_percent;
 use super::plot::{draw_multi_series_plot, PlotCache};
 use super::table::{
     draw_split_bar, draw_table_header, draw_table_row, draw_table_row_fixed_height,
-    isolate_inner_scroll_wheel, rects_overlap, solve_card_grid, solve_column_widths, ColumnSpec,
-    RowStyle, SplitBarMode, APP_LIST_COLUMNS, APP_LIST_TABLE_PARAMS, BREAKDOWN_COLUMNS,
+    isolate_inner_scroll_wheel, rects_overlap, solve_card_grid, solve_column_widths, ColumnAlign,
+    ColumnSpec, RowStyle, SplitBarMode, APP_LIST_COLUMNS, APP_LIST_TABLE_PARAMS, BREAKDOWN_COLUMNS,
     BREAKDOWN_TABLE_PARAMS, HISTORY_COLUMNS, HISTORY_TABLE_PARAMS, SCROLLBAR_RESERVE_PT,
     SYS_AUTH_COLS, SYS_AUTH_COLS_COMPACT, SYS_CONNECTOR_COLS, SYS_CONNECTOR_COLS_COMPACT,
     SYS_DRI_COLS, SYS_DRI_COLS_COMPACT, SYS_FB_COLS, SYS_FB_COLS_COMPACT, SYS_FONT_COLS,
@@ -3124,6 +3124,13 @@ pub fn draw_system_display_view(
                 &mut toggle_debug_drawer,
             );
             max_overflow_pt = max_overflow_pt.max(dbg_ov);
+
+            ui.add_space(8.0);
+
+            // 6. System Doctor self-check card (task 021, reuses adaptive table engine).
+            let doc_ov =
+                draw_system_doctor_card(ui, outer_w, &mut vm.sys_display, lang, pal, actions);
+            max_overflow_pt = max_overflow_pt.max(doc_ov);
         });
 
     vm.layout_diag.last_table_label = "SystemDisplay";
@@ -4941,6 +4948,175 @@ fn source_status_color(status: SourceAccessStatus, pal: Palette) -> Color32 {
             pal.text_muted
         }
     }
+}
+
+fn draw_system_doctor_card(
+    ui: &mut Ui,
+    outer_w: f32,
+    sys_display: &mut SystemDisplayUiState,
+    lang: Language,
+    pal: Palette,
+    actions: &mut ViewActions,
+) -> f32 {
+    let mut overflow_pt = 0.0_f32;
+    let frame_inner_w = (outer_w - 22.0).max(160.0);
+    let resp = Frame::new()
+        .fill(pal.bg_card)
+        .stroke(Stroke::new(1.0_f32, pal.border))
+        .corner_radius(CornerRadius::same(6))
+        .inner_margin(egui::Margin::same(10))
+        .show(ui, |ui| {
+            ui.set_max_width(frame_inner_w);
+            let mut rerun = false;
+            let mut copy_report = false;
+            draw_split_bar(
+                ui,
+                "sys_doctor_header",
+                8.0,
+                |ui| {
+                    let title = match lang {
+                        Language::Ru => "System Doctor (самодиагностика окружения)",
+                        Language::En => "System Doctor (Environment Self-Check)",
+                    };
+                    ui.label(RichText::new(title).strong().color(pal.accent));
+                    if let Some(rep) = sys_display.doctor_report.as_ref() {
+                        let status_color = match rep.overall_status {
+                            DoctorOverallStatus::Ready => pal.ok,
+                            DoctorOverallStatus::ReadyWithWarnings => pal.growing,
+                            DoctorOverallStatus::ActionRequired => pal.orphaned,
+                        };
+                        ui.label(
+                            RichText::new(format!(
+                                "{} (OK={} WARN={} FAIL={} INFO={})",
+                                rep.overall_status.headline(lang),
+                                rep.ok_count,
+                                rep.warn_count,
+                                rep.fail_count,
+                                rep.info_count
+                            ))
+                            .small()
+                            .color(status_color),
+                        );
+                    }
+                },
+                |ui| {
+                    let btn_lbl = match (lang, sys_display.doctor_report.is_some()) {
+                        (Language::Ru, false) => "Запустить проверку",
+                        (Language::Ru, true) => "Проверить снова",
+                        (Language::En, false) => "Run Doctor",
+                        (Language::En, true) => "Re-run Doctor",
+                    };
+                    if ui.small_button(btn_lbl).clicked() {
+                        rerun = true;
+                    }
+                    if sys_display.doctor_report.is_some() {
+                        let copy_lbl = match lang {
+                            Language::Ru => "Копировать отчёт",
+                            Language::En => "Copy Report",
+                        };
+                        if ui.small_button(copy_lbl).clicked() {
+                            copy_report = true;
+                        }
+                    }
+                },
+            );
+            if rerun {
+                sys_display.run_doctor(lang);
+            }
+            if copy_report {
+                if let Some(rep) = sys_display.doctor_report.as_ref() {
+                    actions.copy_text = Some(format_doctor_text(rep, lang, false, false));
+                }
+            }
+
+            if let Some(rep) = sys_display.doctor_report.as_ref() {
+                ui.add_space(6.0);
+                let cols = [
+                    ColumnSpec::fixed("status", 58.0, ColumnAlign::Left),
+                    ColumnSpec::flex("check", 110.0, None, 1.2, ColumnAlign::Left),
+                    ColumnSpec::flex("result", 160.0, None, 2.5, ColumnAlign::Left),
+                ];
+                let widths = solve_column_widths(frame_inner_w, &cols, SYS_TABLE_PARAMS);
+                let header_style = RowStyle::flat(pal.bg_card_alt, 4);
+                let headers = match lang {
+                    Language::Ru => ["Статус", "Проверка", "Результат / рекомендация"],
+                    Language::En => ["Status", "Check", "Result / Fix"],
+                };
+                let hdr_used = draw_table_header(
+                    ui,
+                    frame_inner_w,
+                    &widths,
+                    &cols,
+                    SYS_TABLE_PARAMS,
+                    header_style,
+                    |ui, idx, _spec| {
+                        ui.label(
+                            RichText::new(headers[idx])
+                                .small()
+                                .strong()
+                                .color(pal.text_muted),
+                        );
+                    },
+                );
+                overflow_pt = overflow_pt.max((hdr_used - frame_inner_w).max(0.0));
+                for (row_idx, item) in rep.checks.iter().enumerate() {
+                    let badge_color = match item.status {
+                        DoctorStatus::Ok => pal.ok,
+                        DoctorStatus::Info => pal.accent,
+                        DoctorStatus::Warn => pal.growing,
+                        DoctorStatus::Fail => pal.orphaned,
+                    };
+                    let mut detail_text = item.summary.clone();
+                    if let Some(rem) = item.remediation.as_deref() {
+                        detail_text.push_str("\n→ ");
+                        detail_text.push_str(rem);
+                    }
+                    let bg = if row_idx % 2 == 1 {
+                        pal.bg_card_alt
+                    } else {
+                        pal.bg_card
+                    };
+                    let row_style = RowStyle::flat(bg, 4);
+                    let used = draw_table_row(
+                        ui,
+                        frame_inner_w,
+                        &widths,
+                        &cols,
+                        SYS_TABLE_PARAMS,
+                        row_style,
+                        |ui, col_idx, _spec| match col_idx {
+                            0 => {
+                                ui.label(
+                                    RichText::new(item.status.badge())
+                                        .monospace()
+                                        .small()
+                                        .color(badge_color),
+                                );
+                            }
+                            1 => {
+                                ui.add(
+                                    egui::Label::new(RichText::new(&item.title).small()).wrap(),
+                                );
+                            }
+                            _ => {
+                                ui.add(
+                                    egui::Label::new(RichText::new(&detail_text).small()).wrap(),
+                                );
+                            }
+                        },
+                    );
+                    overflow_pt = overflow_pt.max((used - frame_inner_w).max(0.0));
+                }
+            } else {
+                ui.add_space(4.0);
+                let hint = match lang {
+                    Language::Ru => "Нажмите «Запустить проверку» для быстрой неинтрузивной диагностики ОС, прав, сокетов, DRM и библиотек GUI.",
+                    Language::En => "Click \"Run Doctor\" for a fast non-intrusive check of OS, permissions, sockets, DRM, and GUI libraries.",
+                };
+                ui.add(egui::Label::new(RichText::new(hint).small().color(pal.text_muted)).wrap());
+            }
+        });
+    overflow_pt.max((resp.response.rect.width() - outer_w).max(0.0))
 }
 
 /// Renders the live in-memory `DebugLogBuffer` drawer with layout telemetry header.

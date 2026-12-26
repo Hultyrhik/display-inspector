@@ -292,6 +292,34 @@ pub enum Commands {
     /// Interactive generator of reproducible resource leaks and clean control clients.
     #[command(name = "demo-leak")]
     DemoLeak(DemoLeakArgs),
+
+    /// Fast, non-intrusive environment self-check (OS, security, sockets, extensions, DRM, GUI).
+    #[command(name = "doctor")]
+    Doctor(DoctorArgs),
+}
+
+/// Format selector for `display-inspector doctor --format`.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, ValueEnum, Default)]
+pub enum DoctorFormatArg {
+    #[default]
+    Text,
+    Json,
+}
+
+/// Arguments for the `doctor` self-check subcommand (task 021).
+#[derive(Debug, Clone, Default, Args)]
+pub struct DoctorArgs {
+    /// Output format (text or json).
+    #[arg(long = "format", value_enum, default_value_t = DoctorFormatArg::Text)]
+    pub format: DoctorFormatArg,
+
+    /// Skip the live X11 server round-trip probe.
+    #[arg(long = "no-probe")]
+    pub no_probe: bool,
+
+    /// Use ASCII-only separators in text output (implies no color).
+    #[arg(long = "ascii")]
+    pub ascii: bool,
 }
 
 /// Arguments for the interactive `demo-leak` generator subcommand (task 010).

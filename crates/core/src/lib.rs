@@ -23,6 +23,7 @@ pub mod backend;
 pub mod baseline;
 pub mod bundle;
 pub mod display_discovery;
+pub mod doctor;
 pub mod error;
 pub mod export;
 pub mod fixtures;
@@ -63,6 +64,11 @@ pub use display_discovery::{
     resolve_xauthority_for_display, ssh_forward_warning, AuthFileStatus, AuthInspectReport,
     DiscoveredDisplay, DiscoveredServerKind, DisplayAvailability, DisplayTransport,
     ParsedXauthEntry, SecretCookie, XauthCandidate, XauthSource, MAX_XAUTH_FIELD_BYTES,
+};
+pub use doctor::{
+    build_doctor_report, format_doctor_json, format_doctor_text, run_environment_doctor,
+    DoctorAuthProbe, DoctorCheckItem, DoctorFdinfoProbe, DoctorGroup, DoctorOptions,
+    DoctorOverallStatus, DoctorProbeInput, DoctorReport, DoctorServerProbe, DoctorStatus,
 };
 pub use error::{ErrorCode, ErrorReport, InspectorError};
 pub use export::{

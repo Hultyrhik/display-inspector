@@ -1,7 +1,7 @@
 # Задача 021: [Самодиагностика / UX] Встроенная команда `display-inspector doctor` для мгновенной проверки ОС, прав, сокетов и рендера
 
 - **Приоритет:** Высокий
-- **Статус:** Not finished
+- **Статус:** Finished
 - **Зависимости:** `004`, `006`, `007`, `011`, `016`, `020`, `024`
 
 ## Цель
@@ -23,7 +23,14 @@
    - В GUI: вкладка **«System Doctor»** внутри панели `Debug Info` (и/или секция во вкладке «Система и дисплей») с кнопкой повторной проверки и копирования результата в буфер обмена — с переиспользованием движка адаптивных таблиц `035` и реестра пояснений `039` (DRY).
 
 ## Критерии приёмки
-- [ ] Юнит-тесты `run_environment_doctor` проверяют формирование статусов `[OK]`, `[WARN]` (например, только `XRes` v1.0 или отсутствие `drm-memory-*` на старом ядре Astra 1.7) и `[FAIL]` (0 дисплеев или неверный `XAUTHORITY`) с корректными рекомендациями на RU и EN.
-- [ ] Команда `display-inspector doctor` гарантированно не открывает GUI-окно, не будит спящий `XWayland on-demand` без необходимости и завершается за < 1 с.
-- [ ] Валидный JSON-вывод `display-inspector doctor --format json` проверен тестом десериализации.
-- [ ] Все проверки `./scripts/check.sh` проходят без ошибок.
+- [x] Юнит-тесты `run_environment_doctor` проверяют формирование статусов `[OK]`, `[WARN]` (например, только `XRes` v1.0 или отсутствие `drm-memory-*` на старом ядре Astra 1.7) и `[FAIL]` (0 дисплеев или неверный `XAUTHORITY`) с корректными рекомендациями на RU и EN.
+- [x] Команда `display-inspector doctor` гарантированно не открывает GUI-окно, не будит спящий `XWayland on-demand` без необходимости и завершается за < 1 с (фактически ~55 мс).
+- [x] Валидный JSON-вывод `display-inspector doctor --format json` проверен тестом и `python3 -m json.tool` (`JSON_PARSE_RC=0`).
+- [x] Все проверки `./scripts/check.sh` проходят без ошибок (10/10 PASS).
+
+## Итоги реализации
+- Создан `crates/core/src/doctor.rs` (`run_environment_doctor`, `build_doctor_report`, `format_doctor_text`, `format_doctor_json`, 7 групп проверок поверх `SystemDisplayProfile`, `display_discovery`, `X11Backend`, `gpu_wayland` и реестра `scripts/debug-alternatives.sh` строго с `[INFO]`).
+- Добавлен CLI-маршрут `display-inspector doctor` (`src/cli/doctor.rs`, `src/cli/args.rs`, `src/cli/mod.rs`) с поддержкой `--format text|json`, `--no-probe`, `--ascii` и `NO_COLOR`.
+- В `--export-bundle` (`crates/core/src/bundle.rs`) автоматически добавляются `doctor-report.txt` и `doctor-report.json` (с `probe_server: false`, неинтрузивно).
+- Во вкладку **«Система и дисплей»** GUI добавлена карточка **System Doctor** (`src/gui/views.rs`, `src/gui/viewmodel.rs`) поверх адаптивного табличного движка `src/gui/table.rs` с кнопками `Run Doctor` / `Re-run Doctor` и `Copy Report`.
+- Проверено: `cargo test -p display-inspector-core doctor` (4/4 PASS), `./scripts/check.sh` (10/10 PASS, включая headless-тест отсутствия переполнений `headless_system_display_wayland_xwayland_no_overflow`), smoke-запуск `./bin/display-inspector doctor --no-probe --ascii` (55 мс) и валидация JSON (`JSON_PARSE_RC=0`).

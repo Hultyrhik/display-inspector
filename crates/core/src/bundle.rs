@@ -144,6 +144,16 @@ pub fn write_bundle_tar<W: Write>(
         mtime,
     )?;
 
+    let doctor_report = crate::doctor::run_environment_doctor(&crate::doctor::DoctorOptions {
+        probe_server: false,
+        ..Default::default()
+    });
+    let doctor_txt =
+        crate::doctor::format_doctor_text(&doctor_report, crate::i18n::Language::En, false, true);
+    write_tar_entry(writer, "doctor-report.txt", doctor_txt.as_bytes(), mtime)?;
+    let doctor_json = crate::doctor::format_doctor_json(&doctor_report);
+    write_tar_entry(writer, "doctor-report.json", doctor_json.as_bytes(), mtime)?;
+
     // Two 512-byte zero blocks terminate a POSIX tar archive.
     let zeros = [0_u8; TAR_BLOCK_SIZE];
     writer.write_all(&zeros)?;
