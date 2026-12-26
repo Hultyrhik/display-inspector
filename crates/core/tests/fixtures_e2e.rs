@@ -36,8 +36,8 @@ struct XvfbGuard {
 
 impl XvfbGuard {
     fn start() -> Option<Self> {
-        let base_display = 140 + (std::process::id() % 60);
-        for offset in 0..4 {
+        let base_display = 250 + (std::process::id() % 40);
+        for offset in 0..10 {
             let num = base_display + offset;
             let lock_path = format!("/tmp/.X{num}-lock");
             let sock_path = format!("/tmp/.X11-unix/X{num}");
@@ -95,6 +95,10 @@ impl Drop for XvfbGuard {
     fn drop(&mut self) {
         let _ = self.child.kill();
         let _ = self.child.wait();
+        if let Some(num) = self.display.strip_prefix(':') {
+            let _ = std::fs::remove_file(format!("/tmp/.X{num}-lock"));
+            let _ = std::fs::remove_file(format!("/tmp/.X11-unix/X{num}"));
+        }
     }
 }
 
@@ -197,20 +201,36 @@ fn xvfb_valid_leaking_and_invalid_fixtures_end_to_end() {
         .poll_clients()
         .expect("inspector must stay healthy after churn-abort");
 
-    // 5. Leaking RetainPermanent app: leaves orphaned Cursors & Pixmaps after exit -> detected as
-    //    OrphanedLeak, then cleanly reclaimed by cleanup_retained_client!
-    let mut orphan_cfg = TestAppConfig::for_scenario(TestAppScenario::LeakOrphanRetain);
-    orphan_cfg.display = Some(display.clone());
-    orphan_cfg.count = 10;
-    orphan_cfg.pixmap_width = 32;
-    orphan_cfg.pixmap_height = 32;
-    let orphan_summary = run_test_app(&orphan_cfg).expect("leak-orphan-retain must succeed");
-    assert!(orphan_summary.retained_after_exit);
+    // 5. Leaking RetainPermanent app: run in a child process so it has its own OS PID and
+    //    genuinely exits (avoiding `[self]` suppression on `self_pid`), leaving orphaned
+    //    Cursors & Pixmaps after exit -> detected as OrphanedLeak, then cleanly reclaimed!
+    let child_out = Command::new(std::env::current_exe().expect("current test binary"))
+        .args([
+            "--ignored",
+            "--exact",
+            "helper_leak_orphan_retain",
+            "--nocapture",
+        ])
+        .env("DI_FIXTURE_ORPHAN_DISPLAY", &display)
+        .output()
+        .expect("spawn helper_leak_orphan_retain");
+    assert!(
+        child_out.status.success(),
+        "helper_leak_orphan_retain failed: {}",
+        String::from_utf8_lossy(&child_out.stderr)
+    );
+    let orphan_client_id: u32 = String::from_utf8_lossy(&child_out.stdout)
+        .lines()
+        .find_map(|line| line.strip_prefix("ORPHAN_CLIENT_ID="))
+        .expect("helper must emit ORPHAN_CLIENT_ID")
+        .trim()
+        .parse()
+        .expect("valid u32 client_id");
 
     let snap_orphan = backend.poll_clients().expect("poll orphaned client");
     let orphan_detail = snap_orphan
         .details_by_client
-        .get(&orphan_summary.client_id)
+        .get(&orphan_client_id)
         .expect("retained orphan slot must remain visible in XRes");
     assert_eq!(orphan_detail.summary.leak_status, LeakStatus::OrphanedLeak);
     let cursor_count = orphan_detail
@@ -221,14 +241,30 @@ fn xvfb_valid_leaking_and_invalid_fixtures_end_to_end() {
     assert!(cursor_count >= 10, "expected >=10 orphaned cursors");
 
     // Reclaim the orphaned slot cleanly.
-    cleanup_retained_client(Some(&display), orphan_summary.client_id)
+    cleanup_retained_client(Some(&display), orphan_client_id)
         .expect("cleanup_retained_client must succeed");
     let snap_cleaned = backend.poll_clients().expect("poll after cleanup");
     assert!(
         snap_cleaned
             .clients
             .iter()
-            .all(|c| c.client_id != orphan_summary.client_id),
+            .all(|c| c.client_id != orphan_client_id),
         "orphaned slot must disappear after cleanup_retained_client"
     );
+}
+
+#[test]
+#[ignore]
+fn helper_leak_orphan_retain() {
+    let Ok(display) = std::env::var("DI_FIXTURE_ORPHAN_DISPLAY") else {
+        return;
+    };
+    let mut orphan_cfg = TestAppConfig::for_scenario(TestAppScenario::LeakOrphanRetain);
+    orphan_cfg.display = Some(display);
+    orphan_cfg.count = 10;
+    orphan_cfg.pixmap_width = 32;
+    orphan_cfg.pixmap_height = 32;
+    let orphan_summary = run_test_app(&orphan_cfg).expect("leak-orphan-retain must succeed");
+    assert!(orphan_summary.retained_after_exit);
+    println!("ORPHAN_CLIENT_ID={}", orphan_summary.client_id);
 }
