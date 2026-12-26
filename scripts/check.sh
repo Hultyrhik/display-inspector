@@ -29,9 +29,9 @@ if ! command -v cargo >/dev/null 2>&1 && [[ -x "${CARGO_BIN}/cargo" ]]; then
 fi
 
 if [[ "$QUALITY_ONLY" -eq 1 ]]; then
-  TOTAL_STEPS=6
-else
   TOTAL_STEPS=8
+else
+  TOTAL_STEPS=10
 fi
 
 echo "==> [1/${TOTAL_STEPS}] cargo fmt --all -- --check"
@@ -46,7 +46,11 @@ cargo clippy --all-targets --no-default-features -- -D warnings
 echo "==> [4/${TOTAL_STEPS}] cargo test --workspace --all-targets --all-features"
 cargo test --workspace --all-targets --all-features
 
-echo "==> [5/${TOTAL_STEPS}] File hygiene, config syntax, and Markdown link checks"
+echo "==> [5/${TOTAL_STEPS}] cargo test --all-targets --no-default-features (headless) & doc-tests"
+cargo test --all-targets --no-default-features
+cargo test --workspace --doc --all-features
+
+echo "==> [6/${TOTAL_STEPS}] File hygiene, config syntax, and Markdown link checks"
 python3 - <<'PYEOF'
 import json
 import pathlib
@@ -166,7 +170,21 @@ yaml_note = "checked" if yaml is not None else "skipped (PyYAML not installed)"
 print(f"  Hygiene checks passed for {len(paths)} tracked/untracked files (YAML syntax: {yaml_note}).")
 PYEOF
 
-echo "==> [6/${TOTAL_STEPS}] shellcheck"
+echo "==> [7/${TOTAL_STEPS}] Desktop and AppStream metadata validation"
+if command -v desktop-file-validate >/dev/null 2>&1 && [[ -f "${ROOT_DIR}/packaging/display-inspector.desktop" ]]; then
+  desktop-file-validate "${ROOT_DIR}/packaging/display-inspector.desktop"
+  echo "  desktop-file-validate passed."
+else
+  echo "  desktop-file-validate not installed or file missing — skipping."
+fi
+if command -v appstreamcli >/dev/null 2>&1 && [[ -f "${ROOT_DIR}/packaging/io.github.display_inspector.metainfo.xml" ]]; then
+  appstreamcli validate --no-net "${ROOT_DIR}/packaging/io.github.display_inspector.metainfo.xml"
+  echo "  appstreamcli validate passed."
+else
+  echo "  appstreamcli not installed or file missing — skipping."
+fi
+
+echo "==> [8/${TOTAL_STEPS}] shellcheck"
 if command -v shellcheck >/dev/null 2>&1; then
   shell_targets=()
   for f in scripts/*.sh tests/virtual-lab/*.sh .githooks/*; do
@@ -193,10 +211,10 @@ if [[ -x "${ROOT_DIR}/scripts/next-version.sh" ]]; then
 fi
 
 if [[ "$QUALITY_ONLY" -eq 0 ]]; then
-  echo "==> [7/${TOTAL_STEPS}] Compile and publish latest binary (bin/display-inspector)"
+  echo "==> [9/${TOTAL_STEPS}] Compile and publish latest binary (bin/display-inspector)"
   "${ROOT_DIR}/scripts/build-latest.sh"
 
-  echo "==> [8/${TOTAL_STEPS}] Smoke-run compiled binary (bin/display-inspector)"
+  echo "==> [10/${TOTAL_STEPS}] Smoke-run compiled binary (bin/display-inspector)"
   "${ROOT_DIR}/scripts/smoke-run.sh"
 fi
 
