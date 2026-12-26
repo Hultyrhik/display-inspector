@@ -82,6 +82,12 @@ display-inspector --gui
 # Полный профиль ОС, графического стека, пайплайна вывода и источников данных
 display-inspector --system-info --debug
 
+# Список всех найденных X11 / XWayland / SSH / Wayland дисплеев (без пробуждения спящего XWayland)
+display-inspector --list-displays
+
+# Подключение к конкретному дисплею и явному файлу куки XAUTHORITY
+display-inspector --display :0 --xauthority /run/user/$(id -u)/.mutter-Xwaylandauth.XXXXXX
+
 # Разовая проба X11-дисплея и захват визуальных элементов (1:1 PNG)
 display-inspector --probe-display --display :99
 display-inspector -a demo --inspect-visual --dump-visual ./visual-dump
@@ -128,6 +134,7 @@ display-inspector -a demo-leak --debug
 | --- | --- | --- |
 | Глобально | `q` / `Ctrl+C` | Выход (с гарантированным восстановлением терминала) |
 | Глобально | `d` | Показать / скрыть отладочную панель (`Debug Info` и тайминги) |
+| Глобально | `D` | Открыть селектор обнаруженных дисплеев и переключиться на лету |
 | Глобально | `?` | Открыть / закрыть справку |
 | Список (`AppList`) | `r` / `F5` | Ручное обновление списка клиентов |
 | Список (`AppList`) | `↑`/`↓` (`k`/`j`), `PgUp`/`PgDn`, `Home`/`End` | Навигация по таблице |
@@ -235,7 +242,7 @@ make compare-alternatives-live   # Только чтение: сравнение
 ### Ubuntu 24.04 / 26.04 (Wayland и XWayland)
 
 - **Список клиентов пуст или нет X11-сокета:** современные сессии GNOME запускают `XWayland` лениво (*on-demand*) только при старте первого X11-приложения. Запустите любое X11-приложение (или тестовый клиент) — после этого сокет в `/tmp/.X11-unix/` появится автоматически.
-- **Ошибки доступа к `XWayland`:** на Wayland куки часто лежат не в `~/.Xauthority`, а в `/run/user/$UID/.mutter-Xwaylandauth.*` (или в файлах `xauth_*`). При необходимости передайте путь явно через `XAUTHORITY=/run/user/$(id -u)/.mutter-Xwaylandauth.<...> display-inspector`.
+- **Автопоиск `XAUTHORITY` и ошибки доступа к `XWayland`:** `display-inspector` автоматически ищет куки в приоритетном порядке (строго в рамках прав текущего пользователя): `--xauthority` → `$XAUTHORITY` → `~/.Xauthority` → `/run/user/$UID/.mutter-Xwaylandauth.*` (GNOME Wayland в Ubuntu 24.04/26.04) → `/run/user/$UID/xauth_*` (KDE Plasma Wayland) → GDM / LightDM / Fly DM (Astra Linux) → переменные окружения собственных процессов того же UID (при работе по SSH). Содержимое байтов `MIT-MAGIC-COOKIE-1` никогда не выводится в логи или UI. При необходимости передайте путь явно через `--xauthority /path/to/Xauthority`.
 - **Почему не видно нативных Wayland-приложений в X11-таблице:** `XRes` видит только клиентов `Xorg`/`XWayland`. Нативные Wayland-клиенты используют свой протокол и не разделяют пространство XID; для общей картины ОС и стека используйте `display-inspector --system-info`.
 
 ### Astra Linux 1.7 / 1.8 (PARSEC, ЗПС, VM)

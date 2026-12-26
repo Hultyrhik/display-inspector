@@ -347,6 +347,20 @@ impl<B: DisplayBackend> SessionController<B> {
         self.lang = lang;
     }
 
+    /// Switches to a new display backend, cleanly resetting watch mode, history, and cached snapshots.
+    pub fn replace_backend(&mut self, backend: B) {
+        self.backend = backend;
+        self.mode = SessionMode::AppList;
+        self.list_state.snapshot = None;
+        self.list_state.timestamp = None;
+        self.history.clear();
+        self.leak_detector = LeakDetector::default();
+        self.schedule = None;
+        self.last_server_info = None;
+        self.last_error = None;
+        self.last_disconnect_note = None;
+    }
+
     /// Returns the next monotonic auto-refresh deadline.
     ///
     /// Always `None` in [`SessionMode::AppList`] and whenever watch mode is paused/disconnected.

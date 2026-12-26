@@ -20,12 +20,12 @@ use std::time::Instant;
 use clap::error::ErrorKind;
 use clap::Parser;
 use display_inspector_core::{
-    app_version, cleanup_retained_client, current_local_timestamp, format_bytes_compact,
-    format_client_id, init_logging, run_demo_leak, run_test_app, sanitize_display_text, t,
-    ConnectionTarget, DebugLogBuffer, DemoLeakConfig, DemoLeakResource, DisplayBackend,
-    ElementLeakTracker, InspectorError, Language, LeakStatus, LogLevel, SessionController,
-    SystemDisplayProfile, TestAppConfig, TestAppScenario, TextKey, VisualCaptureConfig, X11Backend,
-    DEFAULT_LOG_CAPACITY,
+    app_version, cleanup_retained_client, current_local_timestamp, discover_displays,
+    format_bytes_compact, format_client_id, format_display_table, init_logging, run_demo_leak,
+    run_test_app, sanitize_display_text, ssh_forward_warning, t, ConnectionTarget, DebugLogBuffer,
+    DemoLeakConfig, DemoLeakResource, DisplayBackend, ElementLeakTracker, InspectorError, Language,
+    LeakStatus, LogLevel, SessionController, SystemDisplayProfile, TestAppConfig, TestAppScenario,
+    TextKey, VisualCaptureConfig, X11Backend, DEFAULT_LOG_CAPACITY,
 };
 
 use args::{generate_completions, generate_manpage, Cli, Commands, DemoLeakArgs, TestAppArgs};
@@ -38,7 +38,7 @@ use terminal::{
     is_interactive_tty, register_shutdown_signals, resolve_ascii_from_env, resolve_color_from_env,
     write_stderr_safe, write_stdout_safe, ColorMode, TerminalGuard,
 };
-use tui::{run_tui_loop, TuiOptions};
+use tui::{run_tui_loop_with_switcher, TuiOptions};
 
 /// Runs the CLI command router and returns the process exit code.
 pub fn run(args: &[String], lang: Language) -> ExitCode {
@@ -144,9 +144,16 @@ pub fn run(args: &[String], lang: Language) -> ExitCode {
         }
     }
 
+    if cli.list_displays {
+        let displays = discover_displays();
+        let _ = write_stdout_safe(&format_display_table(&displays));
+        return ExitCode::SUCCESS;
+    }
+
     if cli.inspect_visual {
         return run_inspect_visual(
             cli.display.clone(),
+            cli.xauthority.clone(),
             cli.id,
             cli.dump_visual.as_deref(),
             cli.leaks_only,
@@ -156,7 +163,13 @@ pub fn run(args: &[String], lang: Language) -> ExitCode {
     }
 
     if cli.probe_display {
-        return run_probe_display(cli.display.clone(), cli.debug, lang, &log_buffer);
+        return run_probe_display(
+            cli.display.clone(),
+            cli.xauthority.clone(),
+            cli.debug,
+            lang,
+            &log_buffer,
+        );
     }
 
     if cli.system_info {
@@ -194,10 +207,10 @@ fn run_non_interactive(
     lang: Language,
     log_buffer: &DebugLogBuffer,
 ) -> ExitCode {
-    let target = match &cli.display {
-        Some(spec) => ConnectionTarget::for_display(spec.clone()),
-        None => ConnectionTarget::default(),
-    };
+    let target = build_connection_target(cli.display.as_deref(), cli.xauthority.as_deref());
+    if let Some(warn) = ssh_forward_warning(&discover_displays()) {
+        let _ = write_stderr_safe(&format!("WARNING: {warn}\n"));
+    }
 
     let backend = match X11Backend::connect(target) {
         Ok(b) => b,
@@ -324,10 +337,7 @@ fn run_interactive_tui(
     lang: Language,
     log_buffer: &DebugLogBuffer,
 ) -> ExitCode {
-    let target = match &cli.display {
-        Some(spec) => ConnectionTarget::for_display(spec.clone()),
-        None => ConnectionTarget::default(),
-    };
+    let target = build_connection_target(cli.display.as_deref(), cli.xauthority.as_deref());
     let backend = match X11Backend::connect(target) {
         Ok(b) => b,
         Err(err) => {
@@ -421,20 +431,24 @@ fn run_interactive_tui(
         }
     };
 
+    let initial_ssh_warn = ssh_forward_warning(&discover_displays());
     let opts = TuiOptions {
         use_color,
         ascii,
         show_debug: cli.debug,
         default_output_path: cli.output.clone(),
         initial_conflict,
+        xauthority: cli.xauthority.clone(),
+        initial_status: initial_ssh_warn,
     };
 
-    let res = run_tui_loop(
+    let res = run_tui_loop_with_switcher(
         guard.terminal_mut(),
         &mut controller,
         log_buffer,
         opts,
         shutdown,
+        |target| X11Backend::connect(target.clone()),
     );
     drop(guard);
 
@@ -626,16 +640,22 @@ fn run_demo_leak_subcommand(
     }
 }
 
+fn build_connection_target(display: Option<&str>, xauthority: Option<&Path>) -> ConnectionTarget {
+    ConnectionTarget {
+        display: display.map(str::to_owned),
+        xauthority: xauthority.map(Path::to_path_buf),
+        ..ConnectionTarget::default()
+    }
+}
+
 fn run_probe_display(
     display: Option<String>,
+    xauthority: Option<std::path::PathBuf>,
     debug: bool,
     lang: Language,
     log_buffer: &DebugLogBuffer,
 ) -> ExitCode {
-    let target = match display {
-        Some(spec) => ConnectionTarget::for_display(spec),
-        None => ConnectionTarget::default(),
-    };
+    let target = build_connection_target(display.as_deref(), xauthority.as_deref());
     let mut backend = match X11Backend::connect(target) {
         Ok(b) => b,
         Err(err) => {
@@ -718,16 +738,14 @@ fn run_probe_display(
 
 fn run_inspect_visual(
     display: Option<String>,
+    xauthority: Option<std::path::PathBuf>,
     client_id: Option<u32>,
     dump_dir: Option<&Path>,
     only_leaking: bool,
     debug: bool,
     lang: Language,
 ) -> ExitCode {
-    let target = match display {
-        Some(spec) => ConnectionTarget::for_display(spec),
-        None => ConnectionTarget::default(),
-    };
+    let target = build_connection_target(display.as_deref(), xauthority.as_deref());
     let mut backend = match X11Backend::connect(target) {
         Ok(b) => b,
         Err(err) => {

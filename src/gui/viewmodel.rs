@@ -381,6 +381,10 @@ pub struct GuiViewModel {
     pub toast: Option<ToastNotification>,
     pub worker_busy: bool,
     pub last_history_generation: u64,
+    pub discovered_displays: Vec<display_inspector_core::DiscoveredDisplay>,
+    pub active_display_spec: Option<String>,
+    pub pending_display_switch: Option<String>,
+    pub pending_save_then_switch: Option<String>,
 }
 
 impl GuiViewModel {
@@ -413,6 +417,10 @@ impl GuiViewModel {
             toast: None,
             worker_busy: false,
             last_history_generation: 0,
+            discovered_displays: display_inspector_core::discover_displays(),
+            active_display_spec: std::env::var("DISPLAY").ok().filter(|v| !v.is_empty()),
+            pending_display_switch: None,
+            pending_save_then_switch: None,
         }
     }
 

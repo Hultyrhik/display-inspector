@@ -1,7 +1,7 @@
 # Задача 011: [Ядро / Мульти-сессии] Автообнаружение дисплеев и куки `XAUTHORITY` (Mutter/KDE/GDM/Fly, `/tmp/.X11-unix/*`, `--display`)
 
 - **Приоритет:** Высокий
-- **Статус:** Not finished
+- **Статус:** Finished
 - **Зависимости:** `004`, `006`, `007`
 - **Блокирует / Связано:** развивает `ConnectionTarget` из `004` и используется в `017`, `020`, `021`
 
@@ -32,7 +32,20 @@
    - Обновить `README.md` описанием `--display`, `--list-displays`, `--xauthority` и автоматического поиска куки в Ubuntu 24/26 и Astra Linux.
 
 ## Критерии приёмки
-- [ ] Юнит-тесты парсинга `/tmp/.X11-unix/X*`, `/proc/net/unix`, путей `.mutter-Xwaylandauth.*` / `xauth_*`, бинарного формата `.Xauthority` (поиск записи для нужного номера дисплея без утечки секрета в `Debug`/`Display` трейты!).
-- [ ] Понятный `ErrorReport` при отсутствии прав доступа к чужому дисплею с точной подсказкой.
-- [ ] Переключение дисплея штатно работает в TUI и GUI.
-- [ ] Все проверки `./scripts/check.sh` проходят без ошибок.
+- [x] Юнит-тесты парсинга `/tmp/.X11-unix/X*`, `/proc/net/unix`, путей `.mutter-Xwaylandauth.*` / `xauth_*`, бинарного формата `.Xauthority` (поиск записи для нужного номера дисплея без утечки секрета в `Debug`/`Display` трейты!).
+- [x] Понятный `ErrorReport` при отсутствии прав доступа к чужому дисплею с точной подсказкой.
+- [x] Переключение дисплея штатно работает в TUI и GUI.
+- [x] Все проверки `./scripts/check.sh` проходят без ошибок.
+
+## Итоги реализации и проверки
+- Реализован модуль `crates/core/src/display_discovery.rs` (экспортирован в `crates/core/src/lib.rs`):
+  - сканирование `/tmp/.X11-unix/X*` (включая двузначные `:10`, `:11`), абстрактных сокетов `/proc/net/unix`, Wayland-сокетов `/run/user/$UID/wayland-*` и `DISPLAY`/`WAYLAND_DISPLAY` (включая SSH-проброс `localhost:10.0`);
+  - защита от пробуждения спящего `XWayland (on-demand idle)` при перечислении (сокеты не открываются до явного подключения);
+  - приоритетный резолвер `XAUTHORITY` (`--xauthority` → `$XAUTHORITY` → `~/.Xauthority` → `.mutter-Xwaylandauth.*` → `xauth_*` → GDM → LightDM/Fly DM → `environ` собственных процессов того же UID);
+  - обёртка `SecretCookie`, маскирующая байты `MIT-MAGIC-COOKIE-1` в `Debug`/`Display` (`[REDACTED]`), и `MAX_XAUTH_FIELD_BYTES = 4096`.
+- `crates/core/src/backend.rs` переиспользует `read_matching_xauth_entry` и `resolve_xauthority_for_display` (DRY).
+- В `SessionController` добавлен `replace_backend`.
+- CLI/TUI: `--list-displays`, `--xauthority <PATH>`, баннер предупреждения для SSH-проброса при наличии локальных дисплеев, клавиша `D` (модальный селектор с мгновенным переключением через `run_tui_loop_with_switcher`).
+- GUI: `WorkerCommand::SwitchDisplay` / `WorkerEvent::DisplaySwitched`, выпадающий список дисплеев на верхней панели с бейджами сервера и индикатором прав, диалог подтверждения при непустой истории (`Save & Switch` / `Switch without Saving` / `Cancel`).
+- Обновлён `README.md`.
+- `./scripts/check.sh`: **10/10 PASS** (fmt, clippy `-D warnings`, unit/E2E/headless tests, hygiene/links, desktop/appstream, shellcheck, build-latest, smoke-run, local-host matrix `PASS=3 SKIP=5 FAIL=0`).

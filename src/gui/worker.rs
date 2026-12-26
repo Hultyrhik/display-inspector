@@ -44,6 +44,10 @@ pub enum WorkerCommand {
         path: Option<PathBuf>,
     },
     RefreshSystemProfile,
+    /// Switches the worker connection to a different X11 display and refreshes its client list once.
+    SwitchDisplay {
+        display: String,
+    },
     /// On-demand visual capture (Task 029); never issued while the visual tab is closed.
     CaptureVisuals {
         client_id: u32,
@@ -73,6 +77,11 @@ pub enum WorkerEvent {
     },
     SystemProfileUpdated {
         profile: Box<SystemDisplayProfile>,
+    },
+    DisplaySwitched {
+        generation: u64,
+        display: String,
+        result: Result<usize, ErrorReport>,
     },
     /// Result of `CaptureVisuals` (`None` when the client vanished from the server).
     VisualCaptured {
@@ -498,6 +507,42 @@ fn worker_loop(
                     let profile = SystemDisplayProfile::collect();
                     let _ = event_tx.try_send(WorkerEvent::SystemProfileUpdated {
                         profile: Box::new(profile),
+                    });
+                    let _ = event_tx.try_send(WorkerEvent::Status { busy: false });
+                    ctx.request_repaint();
+                }
+                WorkerCommand::SwitchDisplay { display } => {
+                    let _ = event_tx.try_send(WorkerEvent::Status { busy: true });
+                    ctx.request_repaint();
+                    let target = ConnectionTarget::for_display(display.clone());
+                    let switch_res = match X11Backend::connect(target) {
+                        Ok(new_backend) => {
+                            visual_backend = None;
+                            visual_tracker = ElementLeakTracker::new();
+                            if let Some(ctrl) = controller.as_mut() {
+                                ctrl.replace_backend(new_backend);
+                            } else {
+                                controller = Some(SessionController::new(new_backend, lang));
+                            }
+                            if let Some(ctrl) = controller.as_mut() {
+                                match ctrl.refresh_list_manual() {
+                                    Ok(snap) => {
+                                        let count = snap.clients.len();
+                                        let gen = sync_shared(&shared, ctrl, None);
+                                        (gen, Ok(count))
+                                    }
+                                    Err(err) => (0, Err(err.to_report(lang))),
+                                }
+                            } else {
+                                (0, Ok(0))
+                            }
+                        }
+                        Err(err) => (0, Err(err.to_report(lang))),
+                    };
+                    let _ = event_tx.try_send(WorkerEvent::DisplaySwitched {
+                        generation: switch_res.0,
+                        display,
+                        result: switch_res.1,
                     });
                     let _ = event_tx.try_send(WorkerEvent::Status { busy: false });
                     ctx.request_repaint();

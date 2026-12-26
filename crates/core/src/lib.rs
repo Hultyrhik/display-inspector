@@ -19,6 +19,7 @@
 //! - [`session`]: unified `SessionController` state machine for CLI and GUI.
 
 pub mod backend;
+pub mod display_discovery;
 pub mod error;
 pub mod export;
 pub mod fixtures;
@@ -36,6 +37,15 @@ pub mod visual;
 pub use backend::{
     is_transient_x11_error, select_client_pid, AtomCache, DisplayBackend, MockBackend, ResolvedPid,
     X11Backend, MAX_ATOM_CACHE_ENTRIES,
+};
+pub use display_discovery::{
+    discover_displays, format_display_table, inspect_xauthority_file, is_kde_xauth_name,
+    is_mutter_xwayland_auth_name, is_ssh_forwarded_display, parse_abstract_x11_sockets,
+    parse_display_number, parse_x11_socket_name, parse_xauth_stream, read_matching_xauth_entry,
+    read_xauth_bytes, read_xauth_u16, resolve_xauthority_candidates,
+    resolve_xauthority_for_display, ssh_forward_warning, AuthFileStatus, AuthInspectReport,
+    DiscoveredDisplay, DiscoveredServerKind, DisplayAvailability, DisplayTransport,
+    ParsedXauthEntry, SecretCookie, XauthCandidate, XauthSource, MAX_XAUTH_FIELD_BYTES,
 };
 pub use error::{ErrorCode, ErrorReport, InspectorError};
 pub use export::{

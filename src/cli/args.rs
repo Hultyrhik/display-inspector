@@ -107,9 +107,17 @@ pub struct Cli {
     #[arg(short = 'g', long = "gui")]
     pub gui: bool,
 
-    /// Target X11 display specification (e.g. :0, :99).
+    /// Target X11 display specification (e.g. :0, :99, localhost:10.0).
     #[arg(short = 'D', long = "display", value_name = "SPEC", global = true)]
     pub display: Option<String>,
+
+    /// Explicit path to an XAUTHORITY cookie file (overrides smart auto-discovery).
+    #[arg(long = "xauthority", value_name = "PATH", global = true)]
+    pub xauthority: Option<PathBuf>,
+
+    /// List all discovered X11, XWayland, SSH-forwarded, and Wayland displays and exit.
+    #[arg(long = "list-displays")]
+    pub list_displays: bool,
 
     /// Print full OS, display-stack, output-pipeline, and data-source provenance report.
     #[arg(long = "system-info")]

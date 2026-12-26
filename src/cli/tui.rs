@@ -15,8 +15,9 @@ use std::time::{Duration, Instant};
 
 use crossterm::event::{self, Event, KeyCode, KeyEvent, KeyEventKind, KeyModifiers};
 use display_inspector_core::{
-    format_bytes_compact, format_client_id, sanitize_display_text, t, AppListSortKey,
-    DebugLogBuffer, DisplayBackend, Language, LeakStatus, ResourceHistoryStats, SessionController,
+    discover_displays, format_bytes_compact, format_client_id, sanitize_display_text, t,
+    AppListSortKey, ConnectionTarget, DebugLogBuffer, DiscoveredDisplay, DisplayAvailability,
+    DisplayBackend, InspectorError, Language, LeakStatus, ResourceHistoryStats, SessionController,
     SessionMode, TextKey, WatchState,
 };
 use ratatui::layout::{Constraint, Direction, Layout, Rect};
@@ -124,6 +125,7 @@ pub enum TuiOverlay {
         query: String,
         client_ids: Vec<u32>,
     },
+    DisplayPicker,
 }
 
 /// Runtime options passed when starting the TUI loop.
@@ -134,6 +136,8 @@ pub struct TuiOptions {
     pub show_debug: bool,
     pub default_output_path: Option<PathBuf>,
     pub initial_conflict: Option<(String, Vec<u32>)>,
+    pub xauthority: Option<PathBuf>,
+    pub initial_status: Option<String>,
 }
 
 /// Pure UI view state separate from [`SessionController`].
@@ -145,6 +149,10 @@ pub struct TuiState {
     pub list_table: TableState,
     pub history_table: TableState,
     pub conflict_table: TableState,
+    pub display_table: TableState,
+    pub discovered_displays: Vec<DiscoveredDisplay>,
+    pub pending_display_switch: Option<ConnectionTarget>,
+    pub xauthority: Option<PathBuf>,
     pub overlay: TuiOverlay,
     pub search_draft: String,
     pub status_message: Option<String>,
@@ -163,6 +171,8 @@ impl TuiState {
         history_table.select(Some(0));
         let mut conflict_table = TableState::default();
         conflict_table.select(Some(0));
+        let mut display_table = TableState::default();
+        display_table.select(Some(0));
 
         let overlay = match &opts.initial_conflict {
             Some((query, ids)) if !ids.is_empty() => TuiOverlay::ConflictPicker {
@@ -179,9 +189,13 @@ impl TuiState {
             list_table,
             history_table,
             conflict_table,
+            display_table,
+            discovered_displays: Vec::new(),
+            pending_display_switch: None,
+            xauthority: opts.xauthority.clone(),
             overlay,
             search_draft: String::new(),
-            status_message: None,
+            status_message: opts.initial_status.clone(),
             default_output_path: opts.default_output_path.clone(),
             should_quit: false,
             follow_latest: true,
@@ -191,6 +205,7 @@ impl TuiState {
 }
 
 /// Runs the interactive TUI event loop on an already-entered `ratatui` terminal.
+#[allow(dead_code)]
 pub fn run_tui_loop<B: DisplayBackend>(
     terminal: &mut ratatui::Terminal<ratatui::backend::CrosstermBackend<io::Stdout>>,
     controller: &mut SessionController<B>,
@@ -198,6 +213,27 @@ pub fn run_tui_loop<B: DisplayBackend>(
     opts: TuiOptions,
     shutdown: Arc<AtomicBool>,
 ) -> io::Result<()> {
+    run_tui_loop_with_switcher(terminal, controller, log_buffer, opts, shutdown, |target| {
+        Err(InspectorError::DisplayConnect {
+            target: target.display_label(),
+            detail: "display switching not configured for this backend".to_owned(),
+        })
+    })
+}
+
+/// Runs the interactive TUI event loop with live display switching support (`D`).
+pub fn run_tui_loop_with_switcher<B, F>(
+    terminal: &mut ratatui::Terminal<ratatui::backend::CrosstermBackend<io::Stdout>>,
+    controller: &mut SessionController<B>,
+    log_buffer: &DebugLogBuffer,
+    opts: TuiOptions,
+    shutdown: Arc<AtomicBool>,
+    mut connect_fn: F,
+) -> io::Result<()>
+where
+    B: DisplayBackend,
+    F: FnMut(&ConnectionTarget) -> Result<B, InspectorError>,
+{
     let mut state = TuiState::new(&opts);
 
     loop {
@@ -243,6 +279,31 @@ pub fn run_tui_loop<B: DisplayBackend>(
                 _ => {}
             }
         }
+
+        if let Some(new_target) = state.pending_display_switch.take() {
+            let label = new_target.display_label();
+            match connect_fn(&new_target) {
+                Ok(new_backend) => {
+                    controller.replace_backend(new_backend);
+                    state.list_table.select(Some(0));
+                    state.history_table.select(Some(0));
+                    state.follow_latest = true;
+                    state.status_message = match controller.refresh_list_manual() {
+                        Ok(snap) => Some(format!(
+                            "Switched display to {label} ({} clients)",
+                            snap.clients.len()
+                        )),
+                        Err(err) => Some(format!("Switched to {label}, refresh failed: {err}")),
+                    };
+                }
+                Err(err) => {
+                    state.status_message = Some(format!(
+                        "Failed to switch to {label}: {}",
+                        err.to_report(controller.language()).summary
+                    ));
+                }
+            }
+        }
     }
 
     Ok(())
@@ -284,6 +345,10 @@ pub fn handle_key_event<B: DisplayBackend>(
             handle_conflict_picker(state, controller, key, &client_ids, now);
             return;
         }
+        TuiOverlay::DisplayPicker => {
+            handle_display_picker(state, key);
+            return;
+        }
         TuiOverlay::None => {}
     }
 
@@ -295,6 +360,23 @@ pub fn handle_key_event<B: DisplayBackend>(
         }
         KeyCode::Char('d') => {
             state.show_debug = !state.show_debug;
+            return;
+        }
+        KeyCode::Char('D') => {
+            state.discovered_displays = discover_displays();
+            let current_idx = state
+                .discovered_displays
+                .iter()
+                .position(|d| d.is_current)
+                .unwrap_or(0);
+            state
+                .display_table
+                .select(if state.discovered_displays.is_empty() {
+                    None
+                } else {
+                    Some(current_idx)
+                });
+            state.overlay = TuiOverlay::DisplayPicker;
             return;
         }
         KeyCode::Char('?') => {
@@ -787,6 +869,9 @@ pub fn draw<B: DisplayBackend>(
             let query = query.clone();
             let client_ids = client_ids.clone();
             draw_conflict_overlay(frame, area, state, controller, &query, &client_ids);
+        }
+        TuiOverlay::DisplayPicker => {
+            draw_display_picker_overlay(frame, area, state);
         }
     }
 }
@@ -1599,6 +1684,125 @@ fn draw_conflict_overlay<B: DisplayBackend>(
     frame.render_stateful_widget(table, popup, &mut state.conflict_table);
 }
 
+fn handle_display_picker(state: &mut TuiState, key: KeyEvent) {
+    let len = state.discovered_displays.len();
+    match key.code {
+        KeyCode::Esc | KeyCode::Char('q' | 'D') => {
+            state.overlay = TuiOverlay::None;
+        }
+        KeyCode::Up | KeyCode::Char('k') if len > 0 => {
+            move_table_selection(&mut state.display_table, len, -1);
+        }
+        KeyCode::Down | KeyCode::Char('j') if len > 0 => {
+            move_table_selection(&mut state.display_table, len, 1);
+        }
+        KeyCode::Char(d @ '1'..='9') => {
+            let idx = (d as usize) - ('1' as usize);
+            select_display_from_picker(state, idx);
+        }
+        KeyCode::Enter => {
+            if let Some(idx) = state.display_table.selected() {
+                select_display_from_picker(state, idx);
+            }
+        }
+        _ => {}
+    }
+}
+
+fn select_display_from_picker(state: &mut TuiState, idx: usize) {
+    let Some(entry) = state.discovered_displays.get(idx).cloned() else {
+        return;
+    };
+    state.overlay = TuiOverlay::None;
+    if !entry.is_x11() {
+        state.status_message = Some(format!(
+            "{} is a native Wayland socket (no X11 XRes endpoint)",
+            entry.display
+        ));
+        return;
+    }
+    if entry.availability == DisplayAvailability::PermissionDenied {
+        state.status_message = Some(format!(
+            "Cannot inspect {}: permission denied (owned by {})",
+            entry.display,
+            entry
+                .owner_name
+                .unwrap_or_else(|| "another user".to_owned())
+        ));
+        return;
+    }
+    state.pending_display_switch = Some(ConnectionTarget {
+        display: Some(entry.display),
+        xauthority: state.xauthority.clone(),
+        ..ConnectionTarget::default()
+    });
+}
+
+fn draw_display_picker_overlay(frame: &mut Frame<'_>, area: Rect, state: &mut TuiState) {
+    let popup = centered_rect(area, 86, 65);
+    frame.render_widget(Clear, popup);
+
+    let header = Row::new(vec![
+        Cell::from("#"),
+        Cell::from("Display"),
+        Cell::from("Transport"),
+        Cell::from("Server Type"),
+        Cell::from("Owner"),
+        Cell::from("Auth / Status"),
+    ])
+    .style(
+        Style::default()
+            .fg(state.palette.accent)
+            .add_modifier(Modifier::BOLD),
+    );
+
+    let rows: Vec<Row<'_>> = state
+        .discovered_displays
+        .iter()
+        .enumerate()
+        .map(|(pos, d)| {
+            let disp = if d.is_current {
+                format!("* {}", d.display)
+            } else {
+                format!("  {}", d.display)
+            };
+            let owner = d
+                .owner_name
+                .clone()
+                .or_else(|| d.owner_uid.map(|u| format!("uid:{u}")))
+                .unwrap_or_else(|| "-".to_owned());
+            let status = format!("{} | {}", d.availability.as_str(), d.auth_status.summary());
+            Row::new(vec![
+                Cell::from((pos + 1).to_string()),
+                Cell::from(disp),
+                Cell::from(d.transport.as_str()),
+                Cell::from(truncate_chars(d.server_kind.short_badge(), 16)),
+                Cell::from(truncate_chars(&owner, 12)),
+                Cell::from(truncate_chars(&status, 36)),
+            ])
+        })
+        .collect();
+
+    let table = Table::new(
+        rows,
+        [
+            Constraint::Length(3),
+            Constraint::Length(16),
+            Constraint::Length(10),
+            Constraint::Length(16),
+            Constraint::Length(12),
+            Constraint::Min(20),
+        ],
+    )
+    .header(header)
+    .block(bordered_block(
+        "Select Display (1-9 or Enter to switch, Esc/D cancel)",
+        state,
+    ))
+    .row_highlight_style(state.palette.selected_row_style());
+    frame.render_stateful_widget(table, popup, &mut state.display_table);
+}
+
 fn format_leak_badge(status: LeakStatus, glyphs: GlyphSet) -> String {
     match status {
         LeakStatus::Ok => status.as_str().to_owned(),
@@ -1744,6 +1948,8 @@ mod tests {
             show_debug: false,
             default_output_path: None,
             initial_conflict: None,
+            xauthority: None,
+            initial_status: None,
         };
 
         for (w, h) in [(80, 24), (120, 40), (40, 12)] {
@@ -1787,6 +1993,8 @@ mod tests {
             show_debug: true,
             default_output_path: None,
             initial_conflict: None,
+            xauthority: None,
+            initial_status: None,
         };
         let mut state = TuiState::new(&opts);
         let backend = TestBackend::new(120, 40);
@@ -1820,6 +2028,8 @@ mod tests {
             show_debug: false,
             default_output_path: None,
             initial_conflict: Some(("leaky".to_owned(), vec![0x0200_0000])),
+            xauthority: None,
+            initial_status: None,
         };
         let mut state = TuiState::new(&opts);
         let log_buffer = DebugLogBuffer::new(16);
@@ -1854,6 +2064,8 @@ mod tests {
             show_debug: true,
             default_output_path: None,
             initial_conflict: None,
+            xauthority: None,
+            initial_status: None,
         });
 
         // Toggle changed-only filter ON and OFF with 'c'.

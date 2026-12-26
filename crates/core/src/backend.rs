@@ -8,7 +8,7 @@
 use std::collections::{BTreeMap, HashMap, HashSet, VecDeque};
 use std::env;
 use std::fs::File;
-use std::io::{self, BufReader, IoSlice, Read};
+use std::io::{self, BufReader, IoSlice};
 use std::os::unix::io::AsFd;
 use std::path::Path;
 use std::sync::Arc;
@@ -28,6 +28,9 @@ use x11rb::utils::RawFdContainer;
 use x11rb_protocol::parse_display::{parse_display, ConnectAddress};
 use x11rb_protocol::xauth::{get_auth, Family};
 
+use crate::display_discovery::{read_matching_xauth_entry, resolve_xauthority_for_display};
+#[cfg(test)]
+use crate::display_discovery::{read_xauth_bytes, MAX_XAUTH_FIELD_BYTES};
 use crate::error::InspectorError;
 use crate::leak::LeakDetector;
 use crate::logging::current_timestamp_utc;
@@ -1413,86 +1416,33 @@ pub(crate) fn load_xauth_credentials(
             detail: format!("failed to open explicit XAUTHORITY file: {source}"),
         })?;
         let mut reader = BufReader::new(file);
-        if let Some(pair) = read_matching_xauth_entry(&mut reader, family, address, display) {
-            return Ok(pair);
+        if let Some((name, cookie)) =
+            read_matching_xauth_entry(&mut reader, family, address, display)
+        {
+            return Ok((name, cookie.into_bytes()));
         }
         return Ok((Vec::new(), Vec::new()));
     }
 
-    Ok(get_auth(family, address, display)
-        .ok()
-        .flatten()
-        .unwrap_or_else(|| (Vec::new(), Vec::new())))
-}
-
-fn read_xauth_u16<R: Read>(reader: &mut R) -> io::Result<Option<u16>> {
-    let mut buf = [0u8; 2];
-    match reader.read_exact(&mut buf) {
-        Ok(()) => Ok(Some(u16::from_be_bytes(buf))),
-        Err(err) if err.kind() == io::ErrorKind::UnexpectedEof => Ok(None),
-        Err(err) => Err(err),
-    }
-}
-
-const MAX_XAUTH_FIELD_BYTES: usize = 4096;
-
-fn read_xauth_bytes<R: Read>(reader: &mut R) -> io::Result<Vec<u8>> {
-    let len = read_xauth_u16(reader)?.ok_or_else(|| {
-        io::Error::new(io::ErrorKind::UnexpectedEof, "truncated Xauthority record")
-    })?;
-    let len_usize = usize::from(len);
-    if len_usize > MAX_XAUTH_FIELD_BYTES {
-        return Err(io::Error::new(
-            io::ErrorKind::InvalidData,
-            format!(
-                "Xauthority field length {len_usize} exceeds safety limit {MAX_XAUTH_FIELD_BYTES}"
-            ),
-        ));
-    }
-    let mut data = Vec::new();
-    let mut limited = reader.take(u64::from(len));
-    let read = limited.read_to_end(&mut data)?;
-    if read != len_usize {
-        return Err(io::Error::new(
-            io::ErrorKind::UnexpectedEof,
-            "truncated Xauthority field payload",
-        ));
-    }
-    Ok(data)
-}
-
-fn read_matching_xauth_entry<R: Read>(
-    reader: &mut R,
-    family: Family,
-    address: &[u8],
-    display: u16,
-) -> Option<(Vec<u8>, Vec<u8>)> {
-    let display_bytes = display.to_string().into_bytes();
-    while let Ok(Some(entry_family_raw)) = read_xauth_u16(reader) {
-        let entry_family = Family::from(entry_family_raw);
-        let Ok(entry_addr) = read_xauth_bytes(reader) else {
-            break;
-        };
-        let Ok(entry_num) = read_xauth_bytes(reader) else {
-            break;
-        };
-        let Ok(entry_name) = read_xauth_bytes(reader) else {
-            break;
-        };
-        let Ok(entry_data) = read_xauth_bytes(reader) else {
-            break;
-        };
-
-        let family_ok = entry_family == Family::WILD
-            || family == Family::WILD
-            || (entry_family == family && (entry_addr.is_empty() || entry_addr == address));
-        let number_ok = entry_num.is_empty() || entry_num == display_bytes;
-
-        if family_ok && number_ok && entry_name == b"MIT-MAGIC-COOKIE-1" {
-            return Some((entry_name, entry_data));
+    if let Ok(Some((name, data))) = get_auth(family, address, display) {
+        if !name.is_empty() && !data.is_empty() {
+            return Ok((name, data));
         }
     }
-    None
+
+    if let Some((path, name, cookie)) =
+        resolve_xauthority_for_display(None, family, address, display)
+    {
+        let disp_num = u32::from(display);
+        tracing::debug!(
+            xauthority = %path.display(),
+            display_num = disp_num,
+            "resolved XAUTHORITY cookie via smart fallback"
+        );
+        return Ok((name, cookie.into_bytes()));
+    }
+
+    Ok((Vec::new(), Vec::new()))
 }
 
 fn parse_local_display_number(display: &str) -> Option<u32> {
@@ -1772,7 +1722,7 @@ mod tests {
         let mut cursor = Cursor::new(raw);
         let found = read_matching_xauth_entry(&mut cursor, Family::LOCAL, b"myhost", 99).unwrap();
         assert_eq!(found.0, b"MIT-MAGIC-COOKIE-1");
-        assert_eq!(found.1, vec![0xde, 0xad, 0xbe, 0xef]);
+        assert_eq!(found.1.into_bytes(), vec![0xde, 0xad, 0xbe, 0xef]);
     }
 
     #[test]

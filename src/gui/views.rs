@@ -118,6 +118,71 @@ pub fn draw_top_tab_bar(
             {
                 vm.zoom_reset();
             }
+
+            // Multi-display selector dropdown with server badges and permission indicator.
+            let active_label = vm.active_display_spec.as_deref().unwrap_or(":0");
+            let active_badge = vm
+                .discovered_displays
+                .iter()
+                .find(|d| d.display == active_label)
+                .map(|d| d.server_kind.short_badge())
+                .unwrap_or("X11");
+            let has_history = !state.history.is_empty();
+            egui::ComboBox::from_id_salt("top_display_switcher")
+                .selected_text(format!("{active_label} [{active_badge}]"))
+                .width(170.0)
+                .show_ui(ui, |ui| {
+                    if ui
+                        .small_button(match vm.lang {
+                            Language::Ru => "Обновить список дисплеев",
+                            Language::En => "Rescan displays",
+                        })
+                        .clicked()
+                    {
+                        vm.discovered_displays = display_inspector_core::discover_displays();
+                    }
+                    ui.separator();
+                    let displays = vm.discovered_displays.clone();
+                    for d in displays {
+                        let perm_tag = match d.availability {
+                            display_inspector_core::DisplayAvailability::PermissionDenied => {
+                                " [locked]"
+                            }
+                            display_inspector_core::DisplayAvailability::IdleOnDemand => " [idle]",
+                            display_inspector_core::DisplayAvailability::SshForwarded => " [ssh]",
+                            display_inspector_core::DisplayAvailability::WaylandNative => {
+                                " [wayland]"
+                            }
+                            _ => "",
+                        };
+                        let label =
+                            format!("{} [{}]{perm_tag}", d.display, d.server_kind.short_badge());
+                        let is_selected =
+                            vm.active_display_spec.as_deref() == Some(d.display.as_str());
+                        let selectable = d.is_x11()
+                            && d.availability
+                                != display_inspector_core::DisplayAvailability::PermissionDenied;
+                        let resp = ui.add_enabled(
+                            selectable,
+                            egui::SelectableLabel::new(is_selected, label),
+                        );
+                        let resp = if let Some(hint) = &d.hint {
+                            resp.on_hover_text(hint)
+                        } else {
+                            resp
+                        };
+                        if resp.clicked() && !is_selected {
+                            if has_history {
+                                vm.pending_display_switch = Some(d.display);
+                            } else {
+                                actions
+                                    .commands
+                                    .push(WorkerCommand::SwitchDisplay { display: d.display });
+                            }
+                        }
+                    }
+                });
+
             if ui.small_button("-").on_hover_text("Ctrl+-").clicked() {
                 vm.zoom_step(-1.0);
             }
@@ -137,6 +202,66 @@ pub fn draw_top_tab_bar(
             }
         });
     });
+
+    // Confirmation dialog when switching displays with non-empty history buffer.
+    if let Some(target_display) = vm.pending_display_switch.clone() {
+        let mut keep_open = true;
+        let title = match vm.lang {
+            Language::Ru => "Переключить дисплей?",
+            Language::En => "Switch Display?",
+        };
+        let body = match vm.lang {
+            Language::Ru => format!(
+                "В буфере истории {} записей. Переключение на {target_display} очистит текущее наблюдение.",
+                state.history.len()
+            ),
+            Language::En => format!(
+                "History buffer has {} record(s). Switching to {target_display} will reset the active watch.",
+                state.history.len()
+            ),
+        };
+        egui::Window::new(title)
+            .collapsible(false)
+            .resizable(false)
+            .anchor(egui::Align2::CENTER_CENTER, [0.0, 0.0])
+            .show(ui.ctx(), |ui| {
+                ui.label(body);
+                ui.add_space(6.0);
+                ui.horizontal(|ui| {
+                    let save_lbl = match vm.lang {
+                        Language::Ru => "Сохранить и переключить",
+                        Language::En => "Save & Switch",
+                    };
+                    if ui.button(save_lbl).clicked() {
+                        vm.pending_save_then_switch = Some(target_display.clone());
+                        actions
+                            .commands
+                            .push(WorkerCommand::ExportHistoryTxt { path: None });
+                        keep_open = false;
+                    }
+                    let discard_lbl = match vm.lang {
+                        Language::Ru => "Переключить без сохранения",
+                        Language::En => "Switch without Saving",
+                    };
+                    if ui.button(discard_lbl).clicked() {
+                        actions.commands.push(WorkerCommand::SwitchDisplay {
+                            display: target_display.clone(),
+                        });
+                        keep_open = false;
+                    }
+                    let cancel_lbl = match vm.lang {
+                        Language::Ru => "Отмена",
+                        Language::En => "Cancel",
+                    };
+                    if ui.button(cancel_lbl).clicked() {
+                        keep_open = false;
+                    }
+                });
+            });
+        if !keep_open {
+            vm.pending_display_switch = None;
+        }
+    }
 }
 
 /// Renders the `AppList` screen (strictly manual refresh only).

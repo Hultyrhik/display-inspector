@@ -243,10 +243,16 @@ impl GuiApp {
                             report.path.display()
                         );
                         self.vm.set_toast(msg, Some(report.path), false);
+                        if let Some(target_display) = self.vm.pending_save_then_switch.take() {
+                            self.worker.send(WorkerCommand::SwitchDisplay {
+                                display: target_display,
+                            });
+                        }
                     }
                     Err(err) => {
                         let msg = err.format_human(self.vm.lang, false);
                         self.vm.set_toast(msg, None, true);
+                        self.vm.pending_save_then_switch = None;
                     }
                 },
                 WorkerEvent::VisualCaptured {
@@ -267,6 +273,35 @@ impl GuiApp {
                 }
                 WorkerEvent::SystemProfileUpdated { profile } => {
                     self.vm.system_profile = Some(*profile);
+                }
+                WorkerEvent::DisplaySwitched {
+                    generation,
+                    display,
+                    result,
+                } => {
+                    self.vm.last_history_generation = generation;
+                    self.vm.selected_history_index = None;
+                    self.vm.visual = visual_vm::VisualTabState::default();
+                    match result {
+                        Ok(count) => {
+                            self.vm.active_display_spec = Some(display.clone());
+                            self.vm.last_error = None;
+                            let msg = match self.vm.lang {
+                                Language::Ru => {
+                                    format!("Дисплей переключён на {display} (клиентов: {count})")
+                                }
+                                Language::En => {
+                                    format!("Switched display to {display} ({count} clients)")
+                                }
+                            };
+                            self.vm.set_toast(msg, None, false);
+                        }
+                        Err(report) => {
+                            self.vm.last_error = Some(report.clone());
+                            self.vm.set_toast(report.summary, None, true);
+                        }
+                    }
+                    self.vm.discovered_displays = display_inspector_core::discover_displays();
                 }
                 WorkerEvent::Error { report } => {
                     self.vm.last_error = Some(report);
