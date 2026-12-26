@@ -15,7 +15,7 @@
      - отсутствующие поля заполняются дефолтами (`#[serde(default)]`);
      - неизвестные поля (например, при откате с версии `0.8` на `0.7` или опечатке пользователя) **не роняют запуск**, а пишут предупреждение со списком неизвестных ключей в `DebugLogBuffer`!
    - Поддерживаемые секции настроек:
-     - `[ui]`: `language = "auto" | "ru" | "en"`, `theme = "dark" | "light" | "system"`, `ui_scale = 1.0`, `ascii_borders = false`, `show_debug_panel = false`, `default_sort_column`, `default_sort_ascending`;
+     - `[ui]`: `language = "auto" | "ru" | "en"`, `theme = "dark" | "light" | "system"`, `ui_scale = 1.5`, `ascii_borders = false`, `show_debug_panel = false`, `default_sort_column`, `default_sort_ascending`;
      - `[monitoring]`: `max_history_records = 10000` (валидация диапазона `100..=100_000`), `socket_timeout_ms = 3000`;
      - `[leak_detector]`: настраиваемые пороги rolling-floor окон и чувствительности по типам ресурсов (`Cursor`, `Pixmap`, `GC` и др.);
      - `[export]`: `default_dir`, `default_format = "txt" | "json" | "csv" | "md"`, `anonymize_by_default = false`.
