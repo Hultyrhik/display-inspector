@@ -15,6 +15,8 @@
 | **`lsof`** | Просмотр открытых FD и сокетов. | Не понимает XID и типы ресурсов X11; тяжёлый на больших системах; не ловит `RetainPermanent` (сокет уже закрыт!). | Поиск унаследованных FD X11-сокетов и сопоставление `wayland-*` через `/proc/<pid>/fd`. |
 | **`drm_info` / `nvtop`** | Отличная диагностика возможностей GPU и загрузки/VRAM. | Не связаны с X11 XID, `Cursor`/`Pixmap`/`GC` и post-exit утечками оконного сервера. | Формат метрик DRM `fdinfo` (`vram`/`gtt`/`system`) и разделение по драйверам (`016`). |
 
+> **Debug-only установка альтернатив (`030`):** перечисленные эталонные CLI-утилиты (`xrestop`, `x11-utils`, `x11-xserver-utils`, `lsof`, `mesa-utils`, `libdrm-tests`, `drm-info`, `wayland-utils`, `xtrace`, `wmctrl`, `xdotool`, `vulkan-tools`) **не входят** в обязательные зависимости (`make install-dependencies`), `pre-commit` или состав `.deb`-пакета. Для локального сравнения выводов (задача `031`) используются исключительно опциональные цели: `make check-debug-alternatives` и `make install-debug-alternatives` (обёртки над `scripts/debug-alternatives.sh`, безопасно пропускающие пакеты, отсутствующие в репозитории ОС).
+
 ---
 
 ## 2. Выбранный стек Rust-зависимостей (MIT-совместимый)

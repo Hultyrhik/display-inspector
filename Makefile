@@ -1,4 +1,4 @@
-.PHONY: check fmt lint test build build-dev smoke local-matrix virtual-lab virtual-lab-dry virtual-lab-x11 virtual-lab-wayland run-latest deb install-hooks install-dependencies check-dependencies
+.PHONY: check fmt lint test build build-dev smoke local-matrix virtual-lab virtual-lab-dry virtual-lab-x11 virtual-lab-wayland run-latest deb install-hooks install-dependencies check-dependencies install-debug-alternatives check-debug-alternatives install-debug-alternatives-dry
 
 SUDO := $(shell if [ "$$(id -u)" -ne 0 ]; then echo sudo; fi)
 CARGO := $(shell if command -v cargo >/dev/null 2>&1; then echo cargo; elif [ -x "$$HOME/.cargo/bin/cargo" ]; then echo "$$HOME/.cargo/bin/cargo"; else echo cargo; fi)
@@ -100,3 +100,15 @@ install-dependencies:
 
 check-dependencies:
 	@APT_PACKAGES="$(APT_PACKAGES)" CARGO_TOOLS="$(CARGO_TOOLS)" ./scripts/check-dependencies.sh
+
+# Optional debug-only target: installs reference CLI tools for output comparison;
+# NOT required for build, tests, pre-commit, or the release .deb package.
+install-debug-alternatives:
+	./scripts/debug-alternatives.sh --install $(ARGS)
+
+install-debug-alternatives-dry:
+	./scripts/debug-alternatives.sh --install --dry-run $(ARGS)
+
+# Read-only status table of optional debug comparison tools (always exits 0 by default).
+check-debug-alternatives:
+	./scripts/debug-alternatives.sh --check $(ARGS)

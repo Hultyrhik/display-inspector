@@ -423,11 +423,30 @@ check_runtime_assets() {
   fi
 }
 
+check_debug_alternatives() {
+  section "Optional Debug Alternatives (comparison only)"
+
+  if [[ ! -x ./scripts/debug-alternatives.sh ]]; then
+    log_info "debug-alternatives" "scripts/debug-alternatives.sh not found (skipped)"
+    return 0
+  fi
+
+  local summary
+  summary="$(./scripts/debug-alternatives.sh --check --ascii 2>/dev/null | grep '^Installed:' || true)"
+  if [[ -n "$summary" ]]; then
+    printf '  [OPT]  %-24s %s\n' "comparison tools" "$summary"
+    log_info "debug-alternatives" "run 'make check-debug-alternatives' or 'make install-debug-alternatives' (never required for build/.deb)"
+  else
+    log_info "debug-alternatives" "could not probe optional comparison tools"
+  fi
+}
+
 check_os
 check_rust
 check_packages
 check_tools
 check_runtime_assets
+check_debug_alternatives
 
 section "Summary"
 printf '  OK: %d | WARN: %d | FAIL: %d\n' "$OK_COUNT" "$WARN_COUNT" "$FAIL_COUNT"

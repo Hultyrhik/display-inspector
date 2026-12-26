@@ -1,7 +1,7 @@
 # Задача 030: [Инфраструктура / Debug-only] Опциональные `Makefile`-цели для установки и проверки альтернатив сравнения
 
 - **Приоритет:** Наивысший
-- **Статус:** Not finished
+- **Статус:** Finished
 - **Зависимости:** `003`, `004`, `024`, `026`
 
 ## Цель
@@ -53,8 +53,20 @@
 - Обновить комментарий в `Makefile` и краткий блок в `docs/architecture/libraries-and-alternatives.md` о том, что альтернативные инструменты ставятся исключительно опциональной debug-целью.
 
 ## Тестирование и критерии приёмки
-- [ ] `./scripts/debug-alternatives.sh --check` и `make check-debug-alternatives` отрабатывают без ошибок (exit `0`), корректно различают уже установленные (`x11-utils`, `x11-xserver-utils`, `lsof`) и отсутствующие пакеты.
-- [ ] `./scripts/debug-alternatives.sh --install --dry-run` корректно формирует план установки без запуска `sudo` и безопасно пропускает недоступные в `apt` пакеты.
-- [ ] `make check-dependencies` по-прежнему НЕ падает из-за отсутствия optional debug-пакетов (и `APT_PACKAGES` / `.deb`-спецификация `008` остаются чистыми).
-- [ ] Пройдена проверка `shellcheck scripts/debug-alternatives.sh` и `./scripts/check.sh`.
-- [ ] Поддерживается `NO_COLOR` / `--ascii`, вывод читаем и содержит все полезные метаданные (версии, бинарники, область сравнения).
+- [x] `./scripts/debug-alternatives.sh --check` и `make check-debug-alternatives` отрабатывают без ошибок (exit `0`), корректно различают уже установленные (`x11-utils`, `x11-xserver-utils`, `lsof`) и отсутствующие пакеты.
+- [x] `./scripts/debug-alternatives.sh --install --dry-run` корректно формирует план установки без запуска `sudo` и безопасно пропускает недоступные в `apt` пакеты.
+- [x] `make check-dependencies` по-прежнему НЕ падает из-за отсутствия optional debug-пакетов (и `APT_PACKAGES` / `.deb`-спецификация `008` остаются чистыми).
+- [x] Пройдена проверка `shellcheck scripts/debug-alternatives.sh` и `./scripts/check.sh`.
+- [x] Поддерживается `NO_COLOR` / `--ascii`, вывод читаем и содержит все полезные метаданные (версии, бинарники, область сравнения).
+
+## Результаты выполнения и верификации
+- Создан единый скрипт-реестр [`scripts/debug-alternatives.sh`](../../../scripts/debug-alternatives.sh) (`--list`, `--check`, `--check --strict`, `--install`, `--dry-run`, `--group core|all`, `--ascii`, `NO_COLOR`).
+- В [`Makefile`](../../../Makefile) добавлены debug-only цели `install-debug-alternatives`, `install-debug-alternatives-dry` и `check-debug-alternatives`; обязательный список `APT_PACKAGES` и `pre-commit` не изменялись.
+- В [`scripts/check-dependencies.sh`](../../../scripts/check-dependencies.sh) добавлен необязательный раздел `Optional Debug Alternatives (comparison only)` со статусами `[OPT]`/`[INFO]` (не влияет на `FAIL_COUNT`).
+- Обновлён [`docs/architecture/libraries-and-alternatives.md`](../../architecture/libraries-and-alternatives.md) с пометкой о строго опциональной debug-only установке альтернатив.
+- Проверки:
+  - `./scripts/debug-alternatives.sh --check` / `make check-debug-alternatives`: exit `0` (`Installed: 3 | Missing: 9 | Unavailable in repo: 0` — `x11-utils`, `x11-xserver-utils`, `lsof`).
+  - `./scripts/debug-alternatives.sh --install --dry-run` и `--group core` / `make install-debug-alternatives-dry`: exit `0`, план формируется без `sudo`.
+  - `./scripts/debug-alternatives.sh --check --strict`: exit `1` при наличии отсутствующих пакетов.
+  - `make check-dependencies`: exit `0` (`OK: 57 | WARN: 7 | FAIL: 0`).
+  - `shellcheck` и полный `./scripts/check.sh` (8/8 шагов): PASS.
