@@ -106,14 +106,34 @@ fn xvfb_captures_orphaned_leaked_pixmaps_in_full_size_and_clusters_duplicates() 
 
     let display = xvfb.display.clone();
 
-    // Launch leak-orphan-retain which draws 4 identical 32x32 warning-stripe Pixmaps + Cursors
-    // and exits permanently.
-    let mut cfg = TestAppConfig::for_scenario(TestAppScenario::LeakOrphanRetain);
-    cfg.display = Some(display.clone());
-    cfg.count = 6;
-    cfg.pixmap_width = 32;
-    cfg.pixmap_height = 32;
-    let summary = run_test_app(&cfg).expect("leak-orphan-retain must succeed");
+    // Launch leak-orphan-retain in a child process so it has its own OS PID and genuinely exits
+    // (avoiding `[self]` suppression on `self_pid`), leaving 4 identical 32x32 warning-stripe
+    // Pixmaps + Cursors retained permanently.
+    let child_out = Command::new(std::env::current_exe().expect("current test binary"))
+        .args([
+            "--ignored",
+            "--exact",
+            "helper_visual_leak_orphan_retain",
+            "--nocapture",
+        ])
+        .env("DI_VISUAL_ORPHAN_DISPLAY", &display)
+        .output()
+        .expect("spawn helper_visual_leak_orphan_retain");
+    assert!(
+        child_out.status.success(),
+        "helper_visual_leak_orphan_retain failed: {}",
+        String::from_utf8_lossy(&child_out.stderr)
+    );
+    let orphan_client_id: u32 = String::from_utf8_lossy(&child_out.stdout)
+        .lines()
+        .find_map(|line| line.strip_prefix("ORPHAN_CLIENT_ID="))
+        .expect("helper must emit ORPHAN_CLIENT_ID")
+        .trim()
+        .parse()
+        .expect("valid u32 client_id");
+
+    // Give Xvfb a brief moment to finalize client close-down while retaining resources.
+    thread::sleep(Duration::from_millis(50));
 
     let mut backend = X11Backend::connect(ConnectionTarget::for_display(display.clone()))
         .expect("connect X11Backend");
@@ -124,7 +144,7 @@ fn xvfb_captures_orphaned_leaked_pixmaps_in_full_size_and_clusters_duplicates() 
     };
 
     let snap = backend
-        .capture_client_visuals(summary.client_id, &visual_cfg, &mut tracker)
+        .capture_client_visuals(orphan_client_id, &visual_cfg, &mut tracker)
         .expect("capture_client_visuals must succeed")
         .expect("retained client must be present");
 
@@ -167,5 +187,21 @@ fn xvfb_captures_orphaned_leaked_pixmaps_in_full_size_and_clusters_duplicates() 
         &[0x89, b'P', b'N', b'G', 0x0D, 0x0A, 0x1A, 0x0A]
     );
 
-    cleanup_retained_client(Some(&display), summary.client_id).expect("cleanup retained client");
+    cleanup_retained_client(Some(&display), orphan_client_id).expect("cleanup retained client");
+}
+
+#[test]
+#[ignore]
+fn helper_visual_leak_orphan_retain() {
+    let Ok(display) = std::env::var("DI_VISUAL_ORPHAN_DISPLAY") else {
+        return;
+    };
+    let mut cfg = TestAppConfig::for_scenario(TestAppScenario::LeakOrphanRetain);
+    cfg.display = Some(display);
+    cfg.count = 6;
+    cfg.pixmap_width = 32;
+    cfg.pixmap_height = 32;
+    let summary = run_test_app(&cfg).expect("leak-orphan-retain must succeed");
+    assert!(summary.retained_after_exit);
+    println!("ORPHAN_CLIENT_ID={}", summary.client_id);
 }
