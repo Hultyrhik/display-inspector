@@ -15,10 +15,13 @@ use std::time::{Duration, Instant};
 
 use crate::backend::DisplayBackend;
 use crate::baseline::{AppDiff, BaselineResourceEntry, BaselineSnapshot, ListDiff};
+use crate::bundle::export_diagnostic_bundle;
 use crate::error::{ErrorReport, InspectorError};
 use crate::export::{
-    default_export_filename as make_default_filename, export_history_txt, ExportMetadata,
-    ExportReport,
+    default_bundle_filename as make_default_bundle_filename,
+    default_export_filename as make_default_filename,
+    default_export_filename_for_format as make_default_filename_for_format, export_history,
+    export_history_txt, ExportFormat, ExportMetadata, ExportReport,
 };
 use crate::history::{HistoryBuffer, HistoryCompactionReport, TickEvent, DEFAULT_MAX_RECORDS};
 use crate::i18n::Language;
@@ -654,15 +657,80 @@ impl<B: DisplayBackend> SessionController<B> {
         make_default_filename(app_name, &ts)
     }
 
-    /// Exports all retained history records (newest-first) atomically to a `.txt` report.
-    pub fn export_history_txt(&self, path: &Path) -> Result<ExportReport, InspectorError> {
+    /// Generates the default export filename for the specified [`ExportFormat`].
+    #[must_use]
+    pub fn default_export_filename_for_format(&self, format: ExportFormat) -> String {
+        let app_name = self
+            .history
+            .latest()
+            .map(|r| r.meta.app_name.as_str())
+            .unwrap_or("app");
+        let ts = current_local_timestamp();
+        make_default_filename_for_format(app_name, &ts, format)
+    }
+
+    /// Generates the default `.tar.gz` diagnostic bundle filename.
+    #[must_use]
+    pub fn default_bundle_filename(&self) -> String {
+        let app_name = self
+            .history
+            .latest()
+            .map(|r| r.meta.app_name.as_str())
+            .unwrap_or("app");
+        let ts = current_local_timestamp();
+        make_default_bundle_filename(app_name, &ts)
+    }
+
+    /// Builds enriched [`ExportMetadata`] reflecting server health, baseline diff, GPU, and trace.
+    #[must_use]
+    pub fn build_export_metadata(&self, anonymize: bool) -> ExportMetadata {
         let mut meta = ExportMetadata::now(
             self.last_server_info.clone(),
             self.watch_interval.as_secs().max(1),
         );
+        meta.server_health = self.last_server_health.clone();
         meta.disconnect_note = self.last_disconnect_note.clone();
         meta.baseline_diff = self.current_app_diff();
+        meta.anonymize = anonymize;
+        if let (Some(latest), Some(snap)) =
+            (self.history.latest(), self.list_state.snapshot.as_ref())
+        {
+            if let Some(detail) = snap.details_by_client.get(&latest.meta.client_id) {
+                meta.latest_protocol = detail.summary.protocol;
+                meta.latest_gpu_metrics = detail.gpu_metrics.clone();
+                meta.latest_trace_summary = detail.trace_summary.clone();
+            }
+        }
+        meta
+    }
+
+    /// Exports all retained history records (newest-first) atomically to a `.txt` report.
+    pub fn export_history_txt(&self, path: &Path) -> Result<ExportReport, InspectorError> {
+        let meta = self.build_export_metadata(false);
         export_history_txt(path, &self.history, &meta)
+    }
+
+    /// Exports all retained history records (newest-first) atomically in the requested format.
+    pub fn export_history(
+        &self,
+        path: &Path,
+        format: ExportFormat,
+        anonymize: bool,
+    ) -> Result<ExportReport, InspectorError> {
+        let meta = self.build_export_metadata(anonymize);
+        export_history(path, format, &self.history, &meta)
+    }
+
+    /// Exports a sanitized `.tar.gz` bug-report bundle containing all formats and diagnostics.
+    pub fn export_diagnostic_bundle(
+        &self,
+        path: &Path,
+        debug_logs: Vec<String>,
+        anonymize: bool,
+    ) -> Result<ExportReport, InspectorError> {
+        let mut meta = self.build_export_metadata(anonymize);
+        meta.debug_logs = debug_logs;
+        export_diagnostic_bundle(path, &self.history, &meta)
     }
 
     /// Returns the active baseline snapshot, if any.

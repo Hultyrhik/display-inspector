@@ -341,9 +341,11 @@ impl GuiApp {
                 }
             }
             if mod_ctrl && i.key_pressed(Key::S) {
-                actions
-                    .commands
-                    .push(WorkerCommand::ExportHistoryTxt { path: None });
+                actions.commands.push(WorkerCommand::ExportHistory {
+                    format: self.vm.export_format,
+                    anonymize: self.vm.anonymize_export,
+                    path: None,
+                });
             }
             if mod_ctrl && (i.key_pressed(Key::Plus) || i.key_pressed(Key::Equals)) {
                 self.vm.zoom_step(1.0);

@@ -1,7 +1,7 @@
 # Задача 017: [Ядро / Экспорт] Версионированный JSON / CSV, Markdown-буфер и санитизированный «Пакет диагностики для баг-репорта»
 
 - **Приоритет:** Высокий
-- **Статус:** Not finished
+- **Статус:** Finished
 - **Зависимости:** `005`, `006`, `007`, `011`, `012`, `013`, `016`
 
 ## Цель
@@ -28,7 +28,21 @@
    - В GUI: выбор формата сохранения (`TXT` / `JSON` / `CSV` / `MD`), кнопка **«Export Bug-Report Bundle (.tar.gz)»** (с чекбоксом `Anonymize username/hostname`) и кнопка **«Copy Markdown Summary»** (с безопасным fallback, если системный буфер обмена недоступен).
 
 ## Критерии приёмки
-- [ ] Юнит-тесты round-trip десериализации JSON (`schema_version == "1.0"`), экранирования RFC-4180 и защиты от CSV-инъекций (`=CMD(...)` в имени окна), структуры `.tar.gz` бандла.
-- [ ] Строгие security-тесты санитизации: ни один тестовый токен/пароль/куки из env или `cmdline` и ни одно имя `/home/alice` при `--anonymize` не встречаются ни в одном файле внутри бандла!
-- [ ] Потоковый экспорт 10 000 записей во все форматы выполняется за < 1 с без пиковых всплесков памяти.
-- [ ] Все проверки `./scripts/check.sh` проходят без ошибок.
+- [x] Юнит-тесты round-trip десериализации JSON (`schema_version == "1.0"`), экранирования RFC-4180 и защиты от CSV-инъекций (`=CMD(...)` в имени окна), структуры `.tar.gz` бандла.
+- [x] Строгие security-тесты санитизации: ни один тестовый токен/пароль/куки из env или `cmdline` и ни одно имя `/home/alice` при `--anonymize` не встречаются ни в одном файле внутри бандла!
+- [x] Потоковый экспорт 10 000 записей во все форматы выполняется за < 1 с без пиковых всплесков памяти.
+- [x] Все проверки `./scripts/check.sh` проходят без ошибок.
+
+## Реализация и верификация
+- **Zero-dependency pure-Rust экспортёры (`crates/core/src/export.rs`):**
+  - `ExportFormat` (`Txt`/`Json`/`Csv`/`Md`) с автоопределением по расширению и общим атомарным `export_history_atomic` (`temp` + `flush` + `sync_all` + `rename`, прямой поток для `/dev/stdout`/`FIFO`).
+  - JSON (`EXPORT_JSON_SCHEMA_VERSION = "1.0"`): метаданные сервера, `ServerHealthSnapshot`, `HistoryBuffer`, приложение (с санитизацией `cmdline`), `leak_verdict`, `gpu_wayland`, `record_trace`, `baseline_diff` и все записи истории newest-first.
+  - CSV (RFC-4180): точная схема из 20 колонок + `neutralize_csv_formula` (экранирование ведущих `=`, `+`, `-`, `@`, `\t`, `\r` апострофом).
+  - Markdown: `render_history_markdown` / `write_history_md` с Unicode-спарклайном (`▁▂▃▄▅▆▇█`), таблицей ресурсов, блоком `Baseline vs Current` и последними 10 снимками.
+  - Санитизация: `DISPLAY_ENV_ALLOWLIST`, `filter_allowed_env`, `redact_url_credentials`, `anonymize_text` (`/home/<user>` → `/home/<USER>`, имя пользователя и хоста), `sanitize_cmdline_full`.
+- **Pure-Rust `.tar.gz` диагностический бандл (`crates/core/src/bundle.rs`):**
+  - POSIX `ustar` tar + RFC-1952 gzip на базе RFC-1951 stored DEFLATE и IEEE CRC-32 (0 внешних зависимостей, 0 `unsafe`, 0 shell-вызовов).
+  - Включает `summary.md`, `report.txt`, `history.json`, `history.csv`, `environment-diagnostics.txt` с белым списком env и санитизированным `DebugLogBuffer`.
+- **CLI (`src/cli/args.rs`, `src/cli/mod.rs`):** добавлены `--format <txt|json|csv|md>`, `--export-bundle <PATH>`, `--anonymize`.
+- **GUI (`src/gui/{viewmodel,worker,views,mod}.rs`):** селектор формата (`TXT`/`JSON`/`CSV`/`MD`), чекбокс `Anonymize`/`Анонимизировать`, кнопка `Export Bug-Report Bundle (.tar.gz)` и кнопка `Copy Markdown Summary` (`ctx.copy_text` + toast).
+- **Проверки:** `cargo test -p display-inspector-core --lib export` — `9/9 PASS` за `0.14s` (включая 10 000 записей во все 4 формата и проверку `.tar.gz` через `tar -tzf` / `tar -xzOf` без утечки секретов/PII); `./scripts/check.sh` — `10/10 PASS`.

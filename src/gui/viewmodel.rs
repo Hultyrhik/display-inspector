@@ -495,6 +495,8 @@ pub struct GuiViewModel {
     pub pending_save_then_switch: Option<String>,
     pub baseline: Option<BaselineSnapshot>,
     pub baseline_changed_only: bool,
+    pub export_format: display_inspector_core::ExportFormat,
+    pub anonymize_export: bool,
 }
 
 impl GuiViewModel {
@@ -536,6 +538,8 @@ impl GuiViewModel {
             pending_save_then_switch: None,
             baseline: None,
             baseline_changed_only: false,
+            export_format: display_inspector_core::ExportFormat::Txt,
+            anonymize_export: false,
         }
     }
 

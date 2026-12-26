@@ -25,7 +25,7 @@ use display_inspector_core::{
     format_signed_bytes_i64, format_signed_i64, init_logging, run_demo_leak, run_test_app,
     sanitize_display_text, ssh_forward_warning, t, AppDiff, BaselineSnapshot, ConnectionTarget,
     DebugLogBuffer, DemoLeakConfig, DemoLeakResource, DisplayBackend, ElementLeakTracker,
-    InspectorError, Language, LeakStatus, ListDiff, LogLevel, SessionController,
+    ExportFormat, InspectorError, Language, LeakStatus, ListDiff, LogLevel, SessionController,
     SystemDisplayProfile, TestAppConfig, TestAppScenario, TextKey, VisualCaptureConfig, X11Backend,
     DEFAULT_LOG_CAPACITY,
 };
@@ -337,11 +337,38 @@ fn run_non_interactive(
                 let _ = handle.flush();
             }
             if let Some(out_path) = cli.output.as_deref() {
-                match controller.export_history_txt(out_path) {
+                let fmt = cli
+                    .format
+                    .map(ExportFormat::from)
+                    .unwrap_or_else(|| ExportFormat::from_path(out_path));
+                match controller.export_history(out_path, fmt, cli.anonymize) {
                     Ok(report) => {
                         let _ = write_stderr_safe(&format!(
-                            "Exported {} record(s) to {}\n",
+                            "Exported {} record(s) ({}) to {}\n",
                             report.records_written,
+                            fmt.label(),
+                            report.path.display()
+                        ));
+                    }
+                    Err(err) => {
+                        let report = err.to_report(lang);
+                        let _ = write_stderr_safe(&report.format_human(lang, cli.debug));
+                        return ExitCode::FAILURE;
+                    }
+                }
+            }
+            if let Some(bundle_path) = cli.export_bundle.as_deref() {
+                let debug_logs: Vec<String> = log_buffer
+                    .snapshot_newest_first()
+                    .into_iter()
+                    .map(|e| e.format_line())
+                    .collect();
+                match controller.export_diagnostic_bundle(bundle_path, debug_logs, cli.anonymize) {
+                    Ok(report) => {
+                        let _ = write_stderr_safe(&format!(
+                            "Exported sanitized diagnostic bundle ({} record(s), anonymized={}) to {}\n",
+                            report.records_written,
+                            cli.anonymize,
                             report.path.display()
                         ));
                     }

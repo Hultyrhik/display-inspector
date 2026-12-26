@@ -21,6 +21,7 @@
 
 pub mod backend;
 pub mod baseline;
+pub mod bundle;
 pub mod display_discovery;
 pub mod error;
 pub mod export;
@@ -49,6 +50,10 @@ pub use baseline::{
     BaselineAppEntry, BaselineClientEntry, BaselineResourceEntry, BaselineSnapshot, ClientMatchKey,
     ListDiff, ListDiffRow, ListDiffStatus, BASELINE_SCHEMA_VERSION,
 };
+pub use bundle::{
+    build_environment_diagnostics, export_diagnostic_bundle, export_diagnostic_bundle_with_env,
+    write_bundle_tar, GzipStoredWriter,
+};
 pub use display_discovery::{
     discover_displays, format_display_table, inspect_xauthority_file, is_kde_xauth_name,
     is_mutter_xwayland_auth_name, is_ssh_forwarded_display, parse_abstract_x11_sockets,
@@ -60,8 +65,12 @@ pub use display_discovery::{
 };
 pub use error::{ErrorCode, ErrorReport, InspectorError};
 pub use export::{
-    default_export_filename, export_history_txt, slugify_app_name, write_history_txt,
-    ExportMetadata, ExportReport,
+    anonymize_text, csv_escape_field, default_bundle_filename, default_export_filename,
+    default_export_filename_for_format, export_history, export_history_csv, export_history_json,
+    export_history_md, export_history_txt, filter_allowed_env, neutralize_csv_formula,
+    redact_url_credentials, render_history_markdown, sanitize_cmdline_full, slugify_app_name,
+    unicode_sparkline, write_history_csv, write_history_json, write_history_md, write_history_txt,
+    ExportFormat, ExportMetadata, ExportReport, DISPLAY_ENV_ALLOWLIST, EXPORT_JSON_SCHEMA_VERSION,
 };
 pub use fixtures::{
     cleanup_retained_client, demo_leak_pacing, generate_test_pattern_bgra,

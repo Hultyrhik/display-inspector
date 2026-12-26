@@ -1102,10 +1102,78 @@ pub fn draw_app_watch_view(
             .monospace(),
         );
 
-        if ui.button("Save History .txt (Ctrl+S)").clicked() {
+        egui::ComboBox::from_id_salt("export_format_combo")
+            .width(62.0)
+            .selected_text(vm.export_format.label())
+            .show_ui(ui, |ui| {
+                for fmt in display_inspector_core::ExportFormat::ALL {
+                    ui.selectable_value(&mut vm.export_format, fmt, fmt.label());
+                }
+            });
+
+        let save_lbl = match vm.lang {
+            Language::Ru => format!("Сохранить .{} (Ctrl+S)", vm.export_format.extension()),
+            Language::En => format!("Save .{} (Ctrl+S)", vm.export_format.extension()),
+        };
+        if ui.button(save_lbl).clicked() {
+            actions.commands.push(WorkerCommand::ExportHistory {
+                format: vm.export_format,
+                anonymize: vm.anonymize_export,
+                path: None,
+            });
+        }
+
+        let anon_lbl = match vm.lang {
+            Language::Ru => "Анонимизировать",
+            Language::En => "Anonymize",
+        };
+        ui.checkbox(&mut vm.anonymize_export, anon_lbl)
+            .on_hover_text(match vm.lang {
+                Language::Ru => "Скрывать /home/<user>, имя пользователя и имя хоста",
+                Language::En => "Mask /home/<user>, username, and hostname",
+            });
+
+        let bundle_lbl = match vm.lang {
+            Language::Ru => "Пакет баг-репорта (.tar.gz)",
+            Language::En => "Export Bug-Report Bundle (.tar.gz)",
+        };
+        if ui.button(bundle_lbl).clicked() {
             actions
                 .commands
-                .push(WorkerCommand::ExportHistoryTxt { path: None });
+                .push(WorkerCommand::ExportDiagnosticBundle {
+                    anonymize: vm.anonymize_export,
+                    path: None,
+                });
+        }
+
+        let copy_md_lbl = match vm.lang {
+            Language::Ru => "Копировать Markdown",
+            Language::En => "Copy Markdown Summary",
+        };
+        if ui
+            .add_enabled(!state.history.is_empty(), egui::Button::new(copy_md_lbl))
+            .clicked()
+        {
+            let mut meta =
+                display_inspector_core::ExportMetadata::now(state.last_server_info.clone(), 1);
+            meta.server_health = state.last_server_health.clone();
+            meta.disconnect_note = state.disconnect_note.clone();
+            meta.anonymize = vm.anonymize_export;
+            if let Some(detail) = &state.active_watch_detail {
+                meta.latest_protocol = detail.summary.protocol;
+                meta.latest_gpu_metrics = detail.gpu_metrics.clone();
+                meta.latest_trace_summary = detail.trace_summary.clone();
+            }
+            let md = display_inspector_core::render_history_markdown(&state.history, &meta);
+            ui.ctx().copy_text(md);
+            vm.set_toast(
+                match vm.lang {
+                    Language::Ru => "Markdown-сводка скопирована в буфер обмена".to_owned(),
+                    Language::En => "Markdown summary copied to clipboard".to_owned(),
+                },
+                None,
+                false,
+            );
         }
 
         let set_base_lbl = match vm.lang {

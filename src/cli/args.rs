@@ -29,6 +29,26 @@ impl From<ColorArg> for ColorMode {
     }
 }
 
+/// Supported export file formats for `--format`.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, ValueEnum)]
+pub enum ExportFormatArg {
+    Txt,
+    Json,
+    Csv,
+    Md,
+}
+
+impl From<ExportFormatArg> for display_inspector_core::ExportFormat {
+    fn from(value: ExportFormatArg) -> Self {
+        match value {
+            ExportFormatArg::Txt => Self::Txt,
+            ExportFormatArg::Json => Self::Json,
+            ExportFormatArg::Csv => Self::Csv,
+            ExportFormatArg::Md => Self::Md,
+        }
+    }
+}
+
 /// Supported shell completion targets.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, ValueEnum)]
 pub enum ShellArg {
@@ -79,9 +99,21 @@ pub struct Cli {
     #[arg(long = "once")]
     pub once: bool,
 
-    /// Destination path for saving a plain-text (.txt) history report.
+    /// Destination path for saving a history report (format inferred from extension or --format).
     #[arg(short = 'o', long = "output", value_name = "PATH")]
     pub output: Option<PathBuf>,
+
+    /// Output format for -o / --output reports (txt, json, csv, md).
+    #[arg(long = "format", value_enum, value_name = "FORMAT")]
+    pub format: Option<ExportFormatArg>,
+
+    /// Export a sanitized diagnostic bug-report bundle (.tar.gz).
+    #[arg(long = "export-bundle", value_name = "PATH")]
+    pub export_bundle: Option<PathBuf>,
+
+    /// Mask /home/<user>, active username, and local hostname in exported reports/bundles.
+    #[arg(long = "anonymize")]
+    pub anonymize: bool,
 
     /// Save a Baseline ("Before") snapshot JSON file for later comparison.
     #[arg(long = "save-baseline", value_name = "PATH")]

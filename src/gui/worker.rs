@@ -38,6 +38,15 @@ pub enum WorkerCommand {
     ExportHistoryTxt {
         path: Option<PathBuf>,
     },
+    ExportHistory {
+        format: display_inspector_core::ExportFormat,
+        anonymize: bool,
+        path: Option<PathBuf>,
+    },
+    ExportDiagnosticBundle {
+        anonymize: bool,
+        path: Option<PathBuf>,
+    },
     ExportSystemProfileTxt {
         profile: Box<SystemDisplayProfile>,
         include_debug: bool,
@@ -490,6 +499,53 @@ fn worker_loop(
                     } else {
                         Err(display_inspector_core::InspectorError::Config {
                             detail: "no active session controller to export history".to_owned(),
+                        }
+                        .to_report(lang))
+                    };
+                    let _ = event_tx.try_send(WorkerEvent::ExportFinished { result });
+                    ctx.request_repaint();
+                }
+                WorkerCommand::ExportHistory {
+                    format,
+                    anonymize,
+                    path,
+                } => {
+                    let result = if let Some(ctrl) = controller.as_ref() {
+                        let target_path = path.unwrap_or_else(|| {
+                            let filename = ctrl.default_export_filename_for_format(format);
+                            let base_dir = std::env::var_os("XDG_DOWNLOAD_DIR")
+                                .or_else(|| std::env::var_os("HOME"))
+                                .map(PathBuf::from)
+                                .unwrap_or_else(std::env::temp_dir);
+                            base_dir.join(filename)
+                        });
+                        ctrl.export_history(&target_path, format, anonymize)
+                            .map_err(|e| e.to_report(lang))
+                    } else {
+                        Err(display_inspector_core::InspectorError::Config {
+                            detail: "no active session controller to export history".to_owned(),
+                        }
+                        .to_report(lang))
+                    };
+                    let _ = event_tx.try_send(WorkerEvent::ExportFinished { result });
+                    ctx.request_repaint();
+                }
+                WorkerCommand::ExportDiagnosticBundle { anonymize, path } => {
+                    let result = if let Some(ctrl) = controller.as_ref() {
+                        let target_path = path.unwrap_or_else(|| {
+                            let filename = ctrl.default_bundle_filename();
+                            let base_dir = std::env::var_os("XDG_DOWNLOAD_DIR")
+                                .or_else(|| std::env::var_os("HOME"))
+                                .map(PathBuf::from)
+                                .unwrap_or_else(std::env::temp_dir);
+                            base_dir.join(filename)
+                        });
+                        ctrl.export_diagnostic_bundle(&target_path, Vec::new(), anonymize)
+                            .map_err(|e| e.to_report(lang))
+                    } else {
+                        Err(display_inspector_core::InspectorError::Config {
+                            detail: "no active session controller to export diagnostic bundle"
+                                .to_owned(),
                         }
                         .to_report(lang))
                     };
