@@ -354,6 +354,64 @@ pub struct ToastNotification {
     pub created_at: Instant,
 }
 
+/// Compact zero-allocation runtime layout telemetry displayed in the Debug drawer.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct LayoutDiagnostics {
+    pub window_inner_px: [f32; 2],
+    pub central_avail_pt: [f32; 2],
+    pub min_inner_px: [f32; 2],
+    pub user_zoom_pct: u32,
+    pub effective_egui_zoom: f32,
+    pub pixels_per_point: f32,
+    pub last_table_label: &'static str,
+    pub last_table_used_pt: f32,
+    pub last_table_avail_pt: f32,
+    pub overlap_count: usize,
+    pub chrome_mode: &'static str,
+}
+
+impl Default for LayoutDiagnostics {
+    fn default() -> Self {
+        Self {
+            window_inner_px: [0.0, 0.0],
+            central_avail_pt: [0.0, 0.0],
+            min_inner_px: [0.0, 0.0],
+            user_zoom_pct: 100,
+            effective_egui_zoom: super::fonts::BASE_UI_SCALE,
+            pixels_per_point: 1.0,
+            last_table_label: "—",
+            last_table_used_pt: 0.0,
+            last_table_avail_pt: 0.0,
+            overlap_count: 0,
+            chrome_mode: "native",
+        }
+    }
+}
+
+impl LayoutDiagnostics {
+    /// Formats a single compact monospace diagnostic line for the Debug drawer.
+    #[must_use]
+    pub fn format_debug_line(&self) -> String {
+        format!(
+            "Layout: win={:.0}x{:.0}px min={:.0}x{:.0}px central={:.0}x{:.0}pt zoom={}% (eff={:.2}x ppp={:.2}) table={}({:.0}/{:.0}pt) overlaps={} chrome={}",
+            self.window_inner_px[0],
+            self.window_inner_px[1],
+            self.min_inner_px[0],
+            self.min_inner_px[1],
+            self.central_avail_pt[0],
+            self.central_avail_pt[1],
+            self.user_zoom_pct,
+            self.effective_egui_zoom,
+            self.pixels_per_point,
+            self.last_table_label,
+            self.last_table_used_pt,
+            self.last_table_avail_pt,
+            self.overlap_count,
+            self.chrome_mode,
+        )
+    }
+}
+
 /// Pure UI state maintained across frames and tab switches.
 #[derive(Debug, Clone)]
 pub struct GuiViewModel {
@@ -363,6 +421,7 @@ pub struct GuiViewModel {
     pub visual: super::visual_vm::VisualTabState<super::visual_vm::GpuTexture>,
     pub theme: ThemeMode,
     pub zoom_factor: f32,
+    pub layout_diag: LayoutDiagnostics,
     pub show_debug_drawer: bool,
     pub show_process_drawer: bool,
     pub hide_unchanged: bool,
@@ -401,6 +460,7 @@ impl GuiViewModel {
             visual: super::visual_vm::VisualTabState::default(),
             theme: ThemeMode::Dark,
             zoom_factor: DEFAULT_ZOOM_FACTOR,
+            layout_diag: LayoutDiagnostics::default(),
             show_debug_drawer: initial_debug,
             show_process_drawer: false,
             hide_unchanged: false,
@@ -525,7 +585,7 @@ impl GuiViewModel {
         self.zoom_factor
     }
 
-    /// Resets UI zoom to `DEFAULT_ZOOM_FACTOR` (`150%`).
+    /// Resets user-facing UI zoom to `DEFAULT_ZOOM_FACTOR` (`100%`).
     pub fn zoom_reset(&mut self) {
         self.zoom_factor = clamp_zoom(DEFAULT_ZOOM_FACTOR);
     }
@@ -877,15 +937,18 @@ mod tests {
     }
 
     #[test]
-    fn default_zoom_is_150_and_reset_restores_default() {
+    fn default_zoom_is_100_and_reset_restores_default() {
         let mut vm = GuiViewModel::new(Language::En, false);
         assert!((vm.zoom_factor - DEFAULT_ZOOM_FACTOR).abs() < f32::EPSILON);
-        assert!((vm.zoom_factor - 1.5).abs() < f32::EPSILON);
+        assert!((vm.zoom_factor - 1.0).abs() < f32::EPSILON);
+        assert!(
+            (super::super::fonts::effective_egui_zoom(vm.zoom_factor) - 1.5).abs() < f32::EPSILON
+        );
 
         let up = vm.zoom_step(1.0);
-        assert!((up - 1.625).abs() < f32::EPSILON);
+        assert!((up - 1.1).abs() < 1e-5);
         let down = vm.zoom_step(-2.0);
-        assert!((down - 1.375).abs() < f32::EPSILON);
+        assert!((down - 0.9).abs() < 1e-5);
 
         vm.zoom_reset();
         assert!((vm.zoom_factor - DEFAULT_ZOOM_FACTOR).abs() < f32::EPSILON);
@@ -897,6 +960,11 @@ mod tests {
         assert!((vm.zoom_factor - super::super::fonts::MIN_ZOOM_FACTOR).abs() < f32::EPSILON);
         vm.zoom_reset();
         assert!((vm.zoom_factor - DEFAULT_ZOOM_FACTOR).abs() < f32::EPSILON);
+
+        // LayoutDiagnostics formatting sanity check.
+        let line = vm.layout_diag.format_debug_line();
+        assert!(line.contains("zoom=100%"));
+        assert!(line.contains("overlaps=0"));
     }
 
     #[test]

@@ -1,7 +1,7 @@
 # Задача 035: [GUI / Фундамент] Нормализация масштаба (текущие 150% → 100% по умолчанию), расчёт минимального размера окна и единый DRY-движок адаптивных таблиц
 
 - **Приоритет:** Наивысший
-- **Статус:** Not finished
+- **Статус:** Finished
 - **Зависимости:** `007`, `025`, `034`
 
 ## Цель
@@ -69,13 +69,21 @@
 - Отображать одну компактную моноширинную строку с этими метриками в заголовке `draw_debug_drawer` (`src/gui/views.rs`), чтобы мгновенно диагностировать любые расхождения масштаба/DPI/ширины на Xorg, Wayland, HiDPI и VM.
 
 ## Тестирование и критерии приёмки
-- [ ] Юнит-тесты в `src/gui/fonts.rs` и `src/gui/viewmodel.rs`:
+- [x] Юнит-тесты в `src/gui/fonts.rs` и `src/gui/viewmodel.rs`:
   - `DEFAULT_ZOOM_FACTOR == 1.0`, `effective_egui_zoom(1.0) == 1.5`, отображение `"100%"`, `zoom_reset()` возвращает `1.0` (`100%`), шаги `step_zoom` и границы `MIN_ZOOM_FACTOR..=MAX_ZOOM_FACTOR`, защита от `NaN`/`Infinity`.
-- [ ] Юнит-тесты в `src/gui/table.rs`:
+- [x] Юнит-тесты в `src/gui/table.rs`:
   - `solve_column_widths` на широких, средних, минимальных и экстремально узких окнах (`320`, `720`, `980`, `1400`, `2560 pt`) строго соблюдает `used_width <= available_width`, заполняет 100% доступной ширины при наличии гибких колонок и не отдаёт отрицательных/`NaN` ширин;
   - `solve_card_grid` строго соблюдает `row_width <= available_width` для `1..=8` карточек;
   - `plan_split_bar_layout` возвращает `SingleRow` при наличии зазора и `TwoRows` при нехватке места (ноль перекрытий), а `rects_overlap` корректно различает пересекающиеся и смежные прямоугольники;
   - `compute_min_window_size_px` / `compute_default_window_size_px` возвращают валидные размеры (`min <= default`, `min` покрывает сумму минимальных колонок всех таблиц).
-- [ ] В `draw_top_tab_bar` кнопки `[-]` `[100%]` `[+]` идут подряд, `top_display_switcher` не разрывает группу масштабирования.
-- [ ] В `Debug` drawer видна строка `LayoutDiagnostics` с текущим масштабом, размерами окна и геометрией таблицы.
-- [ ] Все проверки `./scripts/check.sh` проходят без предупреждений и ошибок.
+- [x] В `draw_top_tab_bar` кнопки `[-]` `[100%]` `[+]` идут подряд, `top_display_switcher` не разрывает группу масштабирования.
+- [x] В `Debug` drawer видна строка `LayoutDiagnostics` с текущим масштабом, размерами окна и геометрией таблицы.
+- [x] Все проверки `./scripts/check.sh` проходят без предупреждений и ошибок.
+
+## Результаты реализации и верификации
+- **`src/gui/fonts.rs`:** добавлены `BASE_UI_SCALE = 1.5`, `DEFAULT_ZOOM_FACTOR = 1.0`, `MIN_ZOOM_FACTOR = 0.50`, `MAX_ZOOM_FACTOR = 2.00`, `ZOOM_STEP = 0.10` (с округлением до `1%`), `effective_egui_zoom()` и `format_zoom_percent()`.
+- **`src/gui/table.rs`:** реализован единый pure-Rust движок вёрстки (константы минимальных ширин, `compute_min_window_size_pt/px`, `compute_default_window_size_px`, `ColumnSpec`/`TableLayoutParams`/`RowStyle`, `solve_column_widths`, `draw_table_header`, `draw_table_row`, `draw_table_row_fixed_height`, `solve_card_grid`, `plan_split_bar_layout`, `draw_split_bar`, `rects_overlap`).
+- **`src/gui/viewmodel.rs`:** добавлена структура `LayoutDiagnostics` (обновляется каждый кадр без аллокаций) и обновлён юнит-тест `default_zoom_is_100_and_reset_restores_default`.
+- **`src/gui/mod.rs`:** подключён `mod table`, везде используется `effective_egui_zoom`, размеры окна считаются программно (`with_inner_size`/`with_min_inner_size`), при смене зума отправляется `ViewportCommand::MinInnerSize` с защитным потолком.
+- **`src/gui/views.rs`:** группа `[-] [100%] [+]` сгруппирована подряд без разрыва (подсказка RU/EN для `100%`), `top_display_switcher` вынесен рядом; в `draw_debug_drawer` выводится компактная строка `LayoutDiagnostics`.
+- **Проверки:** `./scripts/check.sh` — **10/10 PASS** (`fmt`, `clippy --all-features`, `clippy --no-default-features`, 54/54 unit-теста + 24/24 no-default-features + 4/4 e2e, hygiene, desktop/appstream, `shellcheck`, сборка `bin/display-inspector`, smoke-run + matrix).

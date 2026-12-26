@@ -11,6 +11,7 @@
 pub mod fonts;
 pub mod plot;
 pub mod preflight;
+pub mod table;
 pub mod theme;
 pub mod viewmodel;
 pub mod views;
@@ -23,9 +24,10 @@ use std::process::ExitCode;
 use display_inspector_core::{app_version, DebugLogBuffer, Language, SessionMode};
 use egui::{CornerRadius, Frame, Key, Stroke};
 
-use fonts::install_cyrillic_fonts;
+use fonts::{effective_egui_zoom, install_cyrillic_fonts, DEFAULT_ZOOM_FACTOR};
 use plot::PlotCache;
 use preflight::{should_auto_launch_gui, GuiPreflightReport};
+use table::{compute_default_window_size_px, compute_min_window_size_px};
 use theme::{apply_theme, Palette, ThemeMode};
 use viewmodel::{GuiViewModel, TopTab};
 use views::{
@@ -113,12 +115,15 @@ fn launch_eframe(
     initial_display: Option<String>,
     initial_debug: bool,
 ) -> Result<(), String> {
+    let init_scale = effective_egui_zoom(DEFAULT_ZOOM_FACTOR);
+    let init_inner = compute_default_window_size_px(init_scale);
+    let init_min_inner = compute_min_window_size_px(init_scale);
     let options = eframe::NativeOptions {
         viewport: egui::ViewportBuilder::default()
             .with_title(format!("display-inspector v{}", app_version()))
             .with_app_id("display-inspector")
-            .with_inner_size([1180.0, 760.0])
-            .with_min_inner_size([780.0, 480.0]),
+            .with_inner_size(init_inner)
+            .with_min_inner_size(init_min_inner),
         hardware_acceleration: eframe::HardwareAcceleration::Preferred,
         depth_buffer: 0,
         stencil_buffer: 0,
@@ -167,7 +172,7 @@ impl GuiApp {
         initial_debug: bool,
     ) -> Self {
         let vm = GuiViewModel::new(lang, initial_debug);
-        ctx.set_zoom_factor(vm.zoom_factor);
+        ctx.set_zoom_factor(effective_egui_zoom(vm.zoom_factor));
         let last_theme = vm.theme;
         let last_zoom = vm.zoom_factor;
         let worker = GuiWorker::spawn(initial_display, lang, ctx);
@@ -363,9 +368,25 @@ impl eframe::App for GuiApp {
             self.last_theme = self.vm.theme;
         }
         if (self.vm.zoom_factor - self.last_zoom).abs() > f32::EPSILON {
-            ctx.set_zoom_factor(self.vm.zoom_factor);
+            let eff = effective_egui_zoom(self.vm.zoom_factor);
+            ctx.set_zoom_factor(eff);
+            let min_px = compute_min_window_size_px(eff);
+            ctx.send_viewport_cmd(egui::ViewportCommand::MinInnerSize(egui::vec2(
+                min_px[0], min_px[1],
+            )));
             self.last_zoom = self.vm.zoom_factor;
         }
+
+        // Update zero-allocation layout telemetry for the Debug drawer.
+        let eff_zoom = effective_egui_zoom(self.vm.zoom_factor);
+        let min_px = compute_min_window_size_px(eff_zoom);
+        let win_rect = ctx.input(|i| i.viewport().inner_rect);
+        let (win_w, win_h) = win_rect.map_or((0.0, 0.0), |r| (r.width(), r.height()));
+        self.vm.layout_diag.window_inner_px = [win_w, win_h];
+        self.vm.layout_diag.min_inner_px = min_px;
+        self.vm.layout_diag.user_zoom_pct = (self.vm.zoom_factor * 100.0).round().max(0.0) as u32;
+        self.vm.layout_diag.effective_egui_zoom = eff_zoom;
+        self.vm.layout_diag.pixels_per_point = ctx.pixels_per_point();
 
         let pal = Palette::for_theme(self.vm.theme);
 
@@ -408,34 +429,44 @@ impl eframe::App for GuiApp {
         // Optional live DebugLogBuffer drawer docked at bottom.
         if self.vm.show_debug_drawer {
             egui::TopBottomPanel::bottom("debug_log_drawer").show(ctx, |ui| {
-                draw_debug_drawer(ui, &self.log_buffer, self.vm.lang, pal);
+                draw_debug_drawer(
+                    ui,
+                    &self.log_buffer,
+                    &self.vm.layout_diag,
+                    self.vm.lang,
+                    pal,
+                );
             });
         }
 
         // Main central content area.
-        egui::CentralPanel::default().show(ctx, |ui| match self.vm.active_tab {
-            TopTab::Applications => {
-                if let Ok(guard) = self.worker.shared().lock() {
-                    match guard.mode {
-                        SessionMode::AppList => {
-                            draw_app_list_view(ui, &mut self.vm, &guard, pal, &mut actions);
-                        }
-                        SessionMode::AppWatch { .. } => {
-                            draw_app_watch_view(
-                                ui,
-                                &mut self.vm,
-                                &guard,
-                                &self.log_buffer,
-                                pal,
-                                &mut self.plot_cache,
-                                &mut actions,
-                            );
+        egui::CentralPanel::default().show(ctx, |ui| {
+            let avail = ui.available_size();
+            self.vm.layout_diag.central_avail_pt = [avail.x, avail.y];
+            match self.vm.active_tab {
+                TopTab::Applications => {
+                    if let Ok(guard) = self.worker.shared().lock() {
+                        match guard.mode {
+                            SessionMode::AppList => {
+                                draw_app_list_view(ui, &mut self.vm, &guard, pal, &mut actions);
+                            }
+                            SessionMode::AppWatch { .. } => {
+                                draw_app_watch_view(
+                                    ui,
+                                    &mut self.vm,
+                                    &guard,
+                                    &self.log_buffer,
+                                    pal,
+                                    &mut self.plot_cache,
+                                    &mut actions,
+                                );
+                            }
                         }
                     }
                 }
-            }
-            TopTab::SystemDisplay => {
-                draw_system_display_view(ui, &mut self.vm, pal, &mut actions);
+                TopTab::SystemDisplay => {
+                    draw_system_display_view(ui, &mut self.vm, pal, &mut actions);
+                }
             }
         });
 

@@ -11,11 +11,12 @@ use display_inspector_core::{
 };
 use egui::{Align, Color32, CornerRadius, Frame, Layout, RichText, ScrollArea, Stroke, Ui};
 
+use super::fonts::format_zoom_percent;
 use super::plot::{draw_multi_series_plot, PlotCache};
 use super::theme::{Palette, ThemeMode};
 use super::viewmodel::{
-    format_uptime_compact, AppWatchSubTab, ChartSeriesKey, GuiViewModel, SourceStatusFilter,
-    SystemDisplayUiState, TopTab,
+    format_uptime_compact, AppWatchSubTab, ChartSeriesKey, GuiViewModel, LayoutDiagnostics,
+    SourceStatusFilter, SystemDisplayUiState, TopTab,
 };
 use super::worker::{SharedGuiState, WorkerCommand};
 
@@ -110,18 +111,26 @@ pub fn draw_top_tab_bar(
                 vm.show_debug_drawer = !vm.show_debug_drawer;
             }
 
+            // Contiguous zoom button group (`[-]` `[100%]` `[+]`) in right-to-left order.
+            let reset_tip = match vm.lang {
+                Language::Ru => "Сбросить масштаб к 100% (Ctrl+0)",
+                Language::En => "Reset zoom to 100% (Ctrl+0)",
+            };
             if ui.small_button("+").on_hover_text("Ctrl++").clicked() {
                 vm.zoom_step(1.0);
             }
             if ui
-                .small_button(format!("{:.0}%", vm.zoom_factor * 100.0))
-                .on_hover_text("Reset zoom to 150% (Ctrl+0)")
+                .small_button(format_zoom_percent(vm.zoom_factor))
+                .on_hover_text(reset_tip)
                 .clicked()
             {
                 vm.zoom_reset();
             }
+            if ui.small_button("-").on_hover_text("Ctrl+-").clicked() {
+                vm.zoom_step(-1.0);
+            }
 
-            // Multi-display selector dropdown with server badges and permission indicator.
+            // Multi-display selector dropdown kept cleanly separate from zoom controls.
             let active_label = vm.active_display_spec.as_deref().unwrap_or(":0");
             let active_badge = vm
                 .discovered_displays
@@ -184,10 +193,6 @@ pub fn draw_top_tab_bar(
                         }
                     }
                 });
-
-            if ui.small_button("-").on_hover_text("Ctrl+-").clicked() {
-                vm.zoom_step(-1.0);
-            }
 
             let theme_lbl = match (vm.lang, vm.theme) {
                 (Language::Ru, ThemeMode::Dark) => "Светлая",
@@ -2571,8 +2576,14 @@ fn source_status_color(status: SourceAccessStatus, pal: Palette) -> Color32 {
     }
 }
 
-/// Renders the live in-memory `DebugLogBuffer` drawer.
-pub fn draw_debug_drawer(ui: &mut Ui, log_buffer: &DebugLogBuffer, lang: Language, pal: Palette) {
+/// Renders the live in-memory `DebugLogBuffer` drawer with layout telemetry header.
+pub fn draw_debug_drawer(
+    ui: &mut Ui,
+    log_buffer: &DebugLogBuffer,
+    layout_diag: &LayoutDiagnostics,
+    lang: Language,
+    pal: Palette,
+) {
     Frame::new()
         .fill(pal.bg_card)
         .stroke(Stroke::new(1.0_f32, pal.border))
@@ -2586,6 +2597,15 @@ pub fn draw_debug_drawer(ui: &mut Ui, log_buffer: &DebugLogBuffer, lang: Languag
                     log_buffer.len()
                 ))
                 .strong(),
+            );
+            ui.add(
+                egui::Label::new(
+                    RichText::new(layout_diag.format_debug_line())
+                        .monospace()
+                        .small()
+                        .color(pal.accent),
+                )
+                .wrap(),
             );
             ScrollArea::vertical()
                 .id_salt("debug_drawer_scroll")

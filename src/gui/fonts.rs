@@ -37,11 +37,14 @@ pub const REQUIRED_CYRILLIC_CHARS: &str =
 /// Required UI symbols verified alongside Cyrillic glyphs.
 pub const REQUIRED_UI_SYMBOLS: &str = "←→↑↓Δ—•№§✓×±";
 
-/// Zoom presets supported in GUI (`100%`, `125%`, `150%` default, `200%`).
-pub const DEFAULT_ZOOM_FACTOR: f32 = 1.5;
-pub const MIN_ZOOM_FACTOR: f32 = 0.75;
-pub const MAX_ZOOM_FACTOR: f32 = 2.50;
-pub const ZOOM_STEP: f32 = 0.125;
+/// Base internal scale preserving the comfortable 1.5x typography from Task 034 as the new `100%`.
+pub const BASE_UI_SCALE: f32 = 1.5;
+
+/// User-facing zoom presets (`50%` .. `200%`, default `100%`).
+pub const DEFAULT_ZOOM_FACTOR: f32 = 1.0;
+pub const MIN_ZOOM_FACTOR: f32 = 0.50;
+pub const MAX_ZOOM_FACTOR: f32 = 2.00;
+pub const ZOOM_STEP: f32 = 0.10;
 
 /// Metadata describing which fonts were loaded into `egui`.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -130,7 +133,7 @@ pub fn install_cyrillic_fonts(ctx: &egui::Context) -> LoadedFontSummary {
     summary
 }
 
-/// Clamps UI zoom factor to safe bounds (`0.75..=2.50`), falling back to `DEFAULT_ZOOM_FACTOR`.
+/// Clamps user-facing UI zoom factor to safe bounds (`0.50..=2.00`), falling back to `DEFAULT_ZOOM_FACTOR`.
 #[must_use]
 pub fn clamp_zoom(factor: f32) -> f32 {
     if !factor.is_finite() {
@@ -139,10 +142,27 @@ pub fn clamp_zoom(factor: f32) -> f32 {
     factor.clamp(MIN_ZOOM_FACTOR, MAX_ZOOM_FACTOR)
 }
 
-/// Steps zoom factor up (`+1`) or down (`-1`) and clamps cleanly.
+/// Steps user-facing zoom factor up (`+1`) or down (`-1`), rounded to 1% increments and clamped.
 #[must_use]
 pub fn step_zoom(current: f32, direction: f32) -> f32 {
-    clamp_zoom(current + direction * ZOOM_STEP)
+    let base = clamp_zoom(current);
+    if !direction.is_finite() {
+        return base;
+    }
+    let next = ((base + direction * ZOOM_STEP) * 100.0).round() / 100.0;
+    clamp_zoom(next)
+}
+
+/// Converts user-facing zoom factor (`1.0` = `100%`) into the effective `egui` zoom factor.
+#[must_use]
+pub fn effective_egui_zoom(user_zoom: f32) -> f32 {
+    clamp_zoom(user_zoom) * BASE_UI_SCALE
+}
+
+/// Formats user-facing zoom factor as a clean integer percentage string (e.g. `"100%"`).
+#[must_use]
+pub fn format_zoom_percent(user_zoom: f32) -> String {
+    format!("{:.0}%", clamp_zoom(user_zoom) * 100.0)
 }
 
 /// Checks whether a TrueType/OpenType binary contains Unicode `cmap` entries for every character in `required`.
@@ -284,12 +304,18 @@ mod tests {
 
     #[test]
     fn zoom_helpers_clamp_and_handle_non_finite() {
-        assert!((DEFAULT_ZOOM_FACTOR - 1.5).abs() < f32::EPSILON);
+        assert!((BASE_UI_SCALE - 1.5).abs() < f32::EPSILON);
+        assert!((DEFAULT_ZOOM_FACTOR - 1.0).abs() < f32::EPSILON);
+        assert!((effective_egui_zoom(1.0) - 1.5).abs() < f32::EPSILON);
+        assert_eq!(format_zoom_percent(1.0), "100%");
+        assert_eq!(format_zoom_percent(0.8), "80%");
+        assert_eq!(format_zoom_percent(1.2), "120%");
         assert!((clamp_zoom(f32::NAN) - DEFAULT_ZOOM_FACTOR).abs() < f32::EPSILON);
         assert!((clamp_zoom(f32::INFINITY) - DEFAULT_ZOOM_FACTOR).abs() < f32::EPSILON);
         assert!((clamp_zoom(0.1) - MIN_ZOOM_FACTOR).abs() < f32::EPSILON);
         assert!((clamp_zoom(9.0) - MAX_ZOOM_FACTOR).abs() < f32::EPSILON);
-        assert!((step_zoom(DEFAULT_ZOOM_FACTOR, 1.0) - 1.625).abs() < f32::EPSILON);
-        assert!((step_zoom(DEFAULT_ZOOM_FACTOR, -1.0) - 1.375).abs() < f32::EPSILON);
+        assert!((step_zoom(DEFAULT_ZOOM_FACTOR, 1.0) - 1.1).abs() < 1e-5);
+        assert!((step_zoom(DEFAULT_ZOOM_FACTOR, -1.0) - 0.9).abs() < 1e-5);
+        assert!((step_zoom(DEFAULT_ZOOM_FACTOR, f32::NAN) - DEFAULT_ZOOM_FACTOR).abs() < 1e-5);
     }
 }
