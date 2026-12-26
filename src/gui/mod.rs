@@ -167,6 +167,7 @@ impl GuiApp {
         initial_debug: bool,
     ) -> Self {
         let vm = GuiViewModel::new(lang, initial_debug);
+        ctx.set_zoom_factor(vm.zoom_factor);
         let last_theme = vm.theme;
         let last_zoom = vm.zoom_factor;
         let worker = GuiWorker::spawn(initial_display, lang, ctx);
@@ -335,12 +336,13 @@ impl eframe::App for GuiApp {
 
         // Top persistent tab bar.
         egui::TopBottomPanel::top("top_tab_bar")
-            .exact_height(38.0)
+            .min_height(38.0)
             .show(ctx, |ui| {
                 ui.add_space(5.0);
                 if let Ok(guard) = self.worker.shared().lock() {
                     draw_top_tab_bar(ui, &mut self.vm, &guard, pal, &mut actions);
                 }
+                ui.add_space(4.0);
             });
 
         // Optional toast bar for export confirmations / errors.

@@ -37,7 +37,8 @@ pub const REQUIRED_CYRILLIC_CHARS: &str =
 /// Required UI symbols verified alongside Cyrillic glyphs.
 pub const REQUIRED_UI_SYMBOLS: &str = "←→↑↓Δ—•№§✓×±";
 
-/// Zoom presets supported in GUI (`100%`, `125%`, `150%`, `200%`).
+/// Zoom presets supported in GUI (`100%`, `125%`, `150%` default, `200%`).
+pub const DEFAULT_ZOOM_FACTOR: f32 = 1.5;
 pub const MIN_ZOOM_FACTOR: f32 = 0.75;
 pub const MAX_ZOOM_FACTOR: f32 = 2.50;
 pub const ZOOM_STEP: f32 = 0.125;
@@ -129,11 +130,11 @@ pub fn install_cyrillic_fonts(ctx: &egui::Context) -> LoadedFontSummary {
     summary
 }
 
-/// Clamps UI zoom factor to safe bounds (`0.75..=2.50`).
+/// Clamps UI zoom factor to safe bounds (`0.75..=2.50`), falling back to `DEFAULT_ZOOM_FACTOR`.
 #[must_use]
 pub fn clamp_zoom(factor: f32) -> f32 {
     if !factor.is_finite() {
-        return 1.0;
+        return DEFAULT_ZOOM_FACTOR;
     }
     factor.clamp(MIN_ZOOM_FACTOR, MAX_ZOOM_FACTOR)
 }
@@ -283,10 +284,12 @@ mod tests {
 
     #[test]
     fn zoom_helpers_clamp_and_handle_non_finite() {
-        assert!((clamp_zoom(f32::NAN) - 1.0).abs() < f32::EPSILON);
+        assert!((DEFAULT_ZOOM_FACTOR - 1.5).abs() < f32::EPSILON);
+        assert!((clamp_zoom(f32::NAN) - DEFAULT_ZOOM_FACTOR).abs() < f32::EPSILON);
+        assert!((clamp_zoom(f32::INFINITY) - DEFAULT_ZOOM_FACTOR).abs() < f32::EPSILON);
         assert!((clamp_zoom(0.1) - MIN_ZOOM_FACTOR).abs() < f32::EPSILON);
         assert!((clamp_zoom(9.0) - MAX_ZOOM_FACTOR).abs() < f32::EPSILON);
-        assert!((step_zoom(1.0, 1.0) - 1.125).abs() < f32::EPSILON);
-        assert!((step_zoom(1.0, -1.0) - 0.875).abs() < f32::EPSILON);
+        assert!((step_zoom(DEFAULT_ZOOM_FACTOR, 1.0) - 1.625).abs() < f32::EPSILON);
+        assert!((step_zoom(DEFAULT_ZOOM_FACTOR, -1.0) - 1.375).abs() < f32::EPSILON);
     }
 }

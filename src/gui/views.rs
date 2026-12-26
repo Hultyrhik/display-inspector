@@ -75,7 +75,7 @@ pub fn draw_top_tab_bar(
         ),
     };
 
-    ui.horizontal(|ui| {
+    ui.horizontal_wrapped(|ui| {
         ui.spacing_mut().item_spacing.x = 8.0;
 
         let apps_active = vm.active_tab == TopTab::Applications;
@@ -113,7 +113,7 @@ pub fn draw_top_tab_bar(
             }
             if ui
                 .small_button(format!("{:.0}%", vm.zoom_factor * 100.0))
-                .on_hover_text("Reset zoom (Ctrl+0)")
+                .on_hover_text("Reset zoom to 150% (Ctrl+0)")
                 .clicked()
             {
                 vm.zoom_reset();
@@ -264,32 +264,56 @@ pub fn draw_app_list_view(
 
     let rows = filter_and_sort_clients(snap, vm);
 
-    // Table header row.
+    let avail_w = ui.available_width();
+    let compact_rows = avail_w < 980.0;
+
+    // Table header row (responsive single-line or compact wrapped sort bar).
     Frame::new()
         .fill(pal.bg_card_alt)
         .corner_radius(CornerRadius::same(4))
         .inner_margin(egui::Margin::symmetric(8, 5))
         .show(ui, |ui| {
-            ui.horizontal(|ui| {
-                sort_header(ui, vm, "App Name", AppListSortKey::AppName, 230.0);
-                sort_header(ui, vm, "PID", AppListSortKey::Pid, 64.0);
-                sort_header(ui, vm, "Client ID", AppListSortKey::ClientId, 96.0);
-                ui.add_sized(
-                    [124.0, 18.0],
-                    egui::Label::new(RichText::new("Status").strong()),
-                );
-                sort_header(ui, vm, "Objects", AppListSortKey::TotalObjects, 78.0);
-                sort_header(ui, vm, "Mem", AppListSortKey::MemoryBytes, 86.0);
-                ui.add_sized(
-                    [125.0, 18.0],
-                    egui::Label::new(RichText::new("Top Resource").strong()),
-                );
-                sort_header(ui, vm, "Leak Verdict", AppListSortKey::LeakStatus, 128.0);
-                ui.add_sized([68.0, 18.0], egui::Label::new(RichText::new("").strong()));
-            });
+            if compact_rows {
+                ui.horizontal_wrapped(|ui| {
+                    ui.label(RichText::new("Sort:").small().color(pal.text_muted));
+                    sort_header_auto(ui, vm, "App Name", AppListSortKey::AppName);
+                    sort_header_auto(ui, vm, "PID", AppListSortKey::Pid);
+                    sort_header_auto(ui, vm, "Client ID", AppListSortKey::ClientId);
+                    sort_header_auto(ui, vm, "Objects", AppListSortKey::TotalObjects);
+                    sort_header_auto(ui, vm, "Mem", AppListSortKey::MemoryBytes);
+                    sort_header_auto(ui, vm, "Leak Verdict", AppListSortKey::LeakStatus);
+                });
+            } else {
+                let inner_w = (ui.available_width() - 64.0).max(400.0);
+                let w_name = inner_w * 0.24;
+                let w_pid = inner_w * 0.07;
+                let w_cid = inner_w * 0.11;
+                let w_stat = inner_w * 0.13;
+                let w_obj = inner_w * 0.08;
+                let w_mem = inner_w * 0.09;
+                let w_top = inner_w * 0.14;
+                let w_leak = inner_w * 0.14;
+                ui.horizontal(|ui| {
+                    sort_header(ui, vm, "App Name", AppListSortKey::AppName, w_name);
+                    sort_header(ui, vm, "PID", AppListSortKey::Pid, w_pid);
+                    sort_header(ui, vm, "Client ID", AppListSortKey::ClientId, w_cid);
+                    ui.add_sized(
+                        [w_stat, 18.0],
+                        egui::Label::new(RichText::new("Status").strong()),
+                    );
+                    sort_header(ui, vm, "Objects", AppListSortKey::TotalObjects, w_obj);
+                    sort_header(ui, vm, "Mem", AppListSortKey::MemoryBytes, w_mem);
+                    ui.add_sized(
+                        [w_top, 18.0],
+                        egui::Label::new(RichText::new("Top Resource").strong()),
+                    );
+                    sort_header(ui, vm, "Leak Verdict", AppListSortKey::LeakStatus, w_leak);
+                    ui.add_sized([60.0, 18.0], egui::Label::new(RichText::new("").strong()));
+                });
+            }
         });
 
-    let row_height = 26.0_f32;
+    let row_height = if compact_rows { 44.0_f32 } else { 26.0_f32 };
     let total_rows = rows.len();
 
     ScrollArea::vertical()
@@ -318,61 +342,135 @@ pub fn draw_app_list_view(
                     .fill(bg)
                     .inner_margin(egui::Margin::symmetric(8, 2))
                     .show(ui, |ui| {
-                        ui.horizontal(|ui| {
-                            ui.add_sized(
-                                [230.0, 20.0],
-                                egui::Label::new(RichText::new(c.display_name()).strong())
-                                    .truncate(),
-                            );
-                            ui.add_sized(
-                                [64.0, 20.0],
-                                egui::Label::new(
-                                    RichText::new(
-                                        c.pid.map_or_else(|| "-".to_owned(), |p| p.to_string()),
-                                    )
-                                    .monospace(),
-                                ),
-                            );
-                            ui.add_sized(
-                                [96.0, 20.0],
-                                egui::Label::new(RichText::new(c.client_id_hex()).monospace()),
-                            );
-                            ui.add_sized(
-                                [124.0, 20.0],
-                                egui::Label::new(c.process_status.as_str()).truncate(),
-                            );
-                            ui.add_sized(
-                                [78.0, 20.0],
-                                egui::Label::new(
-                                    RichText::new(c.total_objects.to_string()).monospace(),
-                                ),
-                            );
-                            ui.add_sized(
-                                [86.0, 20.0],
-                                egui::Label::new(
-                                    RichText::new(format_bytes_compact(c.total_estimated_bytes))
-                                        .monospace(),
-                                ),
-                            );
-                            ui.add_sized([125.0, 20.0], egui::Label::new(top_res).truncate());
-                            ui.add_sized(
-                                [128.0, 20.0],
-                                egui::Label::new(
-                                    RichText::new(c.leak_status.as_str())
-                                        .color(pal.leak_color(c.leak_status))
-                                        .strong(),
-                                ),
-                            );
-                            if ui.small_button("Inspect").clicked() {
-                                vm.selected_history_index = None;
-                                vm.watch_sub_tab = AppWatchSubTab::Overview;
-                                vm.visual.reset_for_client();
-                                actions.commands.push(WorkerCommand::ResetVisualTracker);
-                                actions.commands.push(WorkerCommand::EnterWatch {
-                                    client_id: c.client_id,
+                        if compact_rows {
+                            ui.vertical(|ui| {
+                                ui.horizontal_wrapped(|ui| {
+                                    ui.label(RichText::new(c.display_name()).strong());
+                                    ui.label(
+                                        RichText::new(format!(
+                                            "PID:{}",
+                                            c.pid.map_or_else(|| "-".to_owned(), |p| p.to_string())
+                                        ))
+                                        .monospace()
+                                        .small()
+                                        .color(pal.text_muted),
+                                    );
+                                    ui.label(
+                                        RichText::new(c.client_id_hex())
+                                            .monospace()
+                                            .small()
+                                            .color(pal.text_muted),
+                                    );
+                                    ui.label(
+                                        RichText::new(c.leak_status.as_str())
+                                            .small()
+                                            .color(pal.leak_color(c.leak_status))
+                                            .strong(),
+                                    );
+                                    if ui.small_button("Inspect").clicked() {
+                                        vm.selected_history_index = None;
+                                        vm.watch_sub_tab = AppWatchSubTab::Overview;
+                                        vm.visual.reset_for_client();
+                                        actions.commands.push(WorkerCommand::ResetVisualTracker);
+                                        actions.commands.push(WorkerCommand::EnterWatch {
+                                            client_id: c.client_id,
+                                        });
+                                    }
                                 });
-                            }
-                        });
+                                ui.horizontal_wrapped(|ui| {
+                                    ui.label(
+                                        RichText::new(c.process_status.as_str())
+                                            .small()
+                                            .color(pal.text_muted),
+                                    );
+                                    ui.label(
+                                        RichText::new(format!("Obj: {}", c.total_objects))
+                                            .monospace()
+                                            .small(),
+                                    );
+                                    ui.label(
+                                        RichText::new(format!(
+                                            "Mem: {}",
+                                            format_bytes_compact(c.total_estimated_bytes)
+                                        ))
+                                        .monospace()
+                                        .small(),
+                                    );
+                                    ui.label(
+                                        RichText::new(format!("Top: {top_res}"))
+                                            .small()
+                                            .color(pal.text_muted),
+                                    );
+                                });
+                            });
+                        } else {
+                            let inner_w = (ui.available_width() - 64.0).max(400.0);
+                            let w_name = inner_w * 0.24;
+                            let w_pid = inner_w * 0.07;
+                            let w_cid = inner_w * 0.11;
+                            let w_stat = inner_w * 0.13;
+                            let w_obj = inner_w * 0.08;
+                            let w_mem = inner_w * 0.09;
+                            let w_top = inner_w * 0.14;
+                            let w_leak = inner_w * 0.14;
+                            ui.horizontal(|ui| {
+                                ui.add_sized(
+                                    [w_name, 20.0],
+                                    egui::Label::new(RichText::new(c.display_name()).strong())
+                                        .wrap(),
+                                );
+                                ui.add_sized(
+                                    [w_pid, 20.0],
+                                    egui::Label::new(
+                                        RichText::new(
+                                            c.pid.map_or_else(|| "-".to_owned(), |p| p.to_string()),
+                                        )
+                                        .monospace(),
+                                    ),
+                                );
+                                ui.add_sized(
+                                    [w_cid, 20.0],
+                                    egui::Label::new(RichText::new(c.client_id_hex()).monospace()),
+                                );
+                                ui.add_sized(
+                                    [w_stat, 20.0],
+                                    egui::Label::new(c.process_status.as_str()).wrap(),
+                                );
+                                ui.add_sized(
+                                    [w_obj, 20.0],
+                                    egui::Label::new(
+                                        RichText::new(c.total_objects.to_string()).monospace(),
+                                    ),
+                                );
+                                ui.add_sized(
+                                    [w_mem, 20.0],
+                                    egui::Label::new(
+                                        RichText::new(format_bytes_compact(
+                                            c.total_estimated_bytes,
+                                        ))
+                                        .monospace(),
+                                    ),
+                                );
+                                ui.add_sized([w_top, 20.0], egui::Label::new(top_res).wrap());
+                                ui.add_sized(
+                                    [w_leak, 20.0],
+                                    egui::Label::new(
+                                        RichText::new(c.leak_status.as_str())
+                                            .color(pal.leak_color(c.leak_status))
+                                            .strong(),
+                                    ),
+                                );
+                                if ui.small_button("Inspect").clicked() {
+                                    vm.selected_history_index = None;
+                                    vm.watch_sub_tab = AppWatchSubTab::Overview;
+                                    vm.visual.reset_for_client();
+                                    actions.commands.push(WorkerCommand::ResetVisualTracker);
+                                    actions.commands.push(WorkerCommand::EnterWatch {
+                                        client_id: c.client_id,
+                                    });
+                                }
+                            });
+                        }
                     });
             }
         });
@@ -472,7 +570,7 @@ pub fn draw_app_watch_view(
 
     // Sub-tabs (clean extension hook for Task 029: Visual Elements viewer).
     ui.add_space(4.0);
-    ui.horizontal(|ui| {
+    ui.horizontal_wrapped(|ui| {
         let ov_lbl = match vm.lang {
             Language::Ru => "Обзор и ресурсы",
             Language::En => "Overview & Resources",
@@ -658,33 +756,41 @@ pub fn draw_app_watch_view(
                 .id_salt("breakdown_scroll")
                 .max_height(140.0)
                 .show(ui, |ui| {
+                    let bw = (ui.available_width() - 48.0).max(240.0);
+                    let w_plot = (bw * 0.08).max(30.0);
+                    let w_res = bw * 0.24;
+                    let w_cnt = bw * 0.14;
+                    let w_bytes = bw * 0.16;
+                    let w_d1 = bw * 0.12;
+                    let w_ds = bw * 0.14;
+                    let w_pct = bw * 0.12;
                     ui.horizontal(|ui| {
                         ui.add_sized(
-                            [34.0, 16.0],
+                            [w_plot, 16.0],
                             egui::Label::new(RichText::new("Plot").strong()),
                         );
                         ui.add_sized(
-                            [120.0, 16.0],
+                            [w_res, 16.0],
                             egui::Label::new(RichText::new("Resource").strong()),
                         );
                         ui.add_sized(
-                            [74.0, 16.0],
+                            [w_cnt, 16.0],
                             egui::Label::new(RichText::new("Count").strong()),
                         );
                         ui.add_sized(
-                            [90.0, 16.0],
+                            [w_bytes, 16.0],
                             egui::Label::new(RichText::new("Bytes").strong()),
                         );
                         ui.add_sized(
-                            [72.0, 16.0],
+                            [w_d1, 16.0],
                             egui::Label::new(RichText::new("Δ 1s").strong()),
                         );
                         ui.add_sized(
-                            [82.0, 16.0],
-                            egui::Label::new(RichText::new("Δ Session").strong()),
+                            [w_ds, 16.0],
+                            egui::Label::new(RichText::new("Δ Sess").strong()),
                         );
                         ui.add_sized(
-                            [68.0, 16.0],
+                            [w_pct, 16.0],
                             egui::Label::new(RichText::new("% Obj").strong()),
                         );
                     });
@@ -710,24 +816,27 @@ pub fn draw_app_watch_view(
 
                         ui.horizontal(|ui| {
                             if ui
-                                .add_sized([34.0, 18.0], egui::Checkbox::without_text(&mut plotted))
+                                .add_sized(
+                                    [w_plot, 18.0],
+                                    egui::Checkbox::without_text(&mut plotted),
+                                )
                                 .changed()
                             {
                                 vm.toggle_series(key);
                             }
-                            ui.add_sized([120.0, 18.0], egui::Label::new(label));
+                            ui.add_sized([w_res, 18.0], egui::Label::new(label).wrap());
                             ui.add_sized(
-                                [74.0, 18.0],
+                                [w_cnt, 18.0],
                                 egui::Label::new(
                                     RichText::new(entry.count.to_string()).monospace(),
                                 ),
                             );
                             ui.add_sized(
-                                [90.0, 18.0],
+                                [w_bytes, 18.0],
                                 egui::Label::new(RichText::new(bytes_str).monospace()),
                             );
                             ui.add_sized(
-                                [72.0, 18.0],
+                                [w_d1, 18.0],
                                 egui::Label::new(
                                     RichText::new(format!("{delta_1s:+}"))
                                         .monospace()
@@ -735,7 +844,7 @@ pub fn draw_app_watch_view(
                                 ),
                             );
                             ui.add_sized(
-                                [82.0, 18.0],
+                                [w_ds, 18.0],
                                 egui::Label::new(
                                     RichText::new(format!("{delta_sess:+}"))
                                         .monospace()
@@ -743,7 +852,7 @@ pub fn draw_app_watch_view(
                                 ),
                             );
                             ui.add_sized(
-                                [68.0, 18.0],
+                                [w_pct, 18.0],
                                 egui::Label::new(RichText::new(format!("{pct:.1}%")).monospace()),
                             );
                         });
@@ -902,41 +1011,58 @@ pub fn draw_app_watch_view(
         ui.add_space(6.0);
     }
 
+    let compact_hist = ui.available_width() < 760.0;
     Frame::new()
         .fill(pal.bg_card_alt)
         .corner_radius(CornerRadius::same(4))
         .inner_margin(egui::Margin::symmetric(8, 3))
         .show(ui, |ui| {
-            ui.horizontal(|ui| {
-                ui.add_sized([64.0, 16.0], egui::Label::new(RichText::new("#").strong()));
-                ui.add_sized(
-                    [174.0, 16.0],
-                    egui::Label::new(RichText::new("Timestamp").strong()),
-                );
-                ui.add_sized(
-                    [120.0, 16.0],
-                    egui::Label::new(RichText::new("Status").strong()),
-                );
-                ui.add_sized(
-                    [78.0, 16.0],
-                    egui::Label::new(RichText::new("Objects").strong()),
-                );
-                ui.add_sized(
-                    [72.0, 16.0],
-                    egui::Label::new(RichText::new("Δ Obj").strong()),
-                );
-                ui.add_sized(
-                    [90.0, 16.0],
-                    egui::Label::new(RichText::new("Memory").strong()),
-                );
-                ui.label(RichText::new("Events").strong());
-            });
+            if compact_hist {
+                ui.horizontal_wrapped(|ui| {
+                    ui.label(
+                        RichText::new("# · Timestamp · Objects · Δ Obj · Memory")
+                            .strong()
+                            .small(),
+                    );
+                    ui.label(
+                        RichText::new("(Status · Events on line 2)")
+                            .small()
+                            .color(pal.text_muted),
+                    );
+                });
+            } else {
+                ui.horizontal(|ui| {
+                    ui.add_sized([58.0, 16.0], egui::Label::new(RichText::new("#").strong()));
+                    ui.add_sized(
+                        [168.0, 16.0],
+                        egui::Label::new(RichText::new("Timestamp").strong()),
+                    );
+                    ui.add_sized(
+                        [112.0, 16.0],
+                        egui::Label::new(RichText::new("Status").strong()),
+                    );
+                    ui.add_sized(
+                        [72.0, 16.0],
+                        egui::Label::new(RichText::new("Objects").strong()),
+                    );
+                    ui.add_sized(
+                        [66.0, 16.0],
+                        egui::Label::new(RichText::new("Δ Obj").strong()),
+                    );
+                    ui.add_sized(
+                        [84.0, 16.0],
+                        egui::Label::new(RichText::new("Memory").strong()),
+                    );
+                    ui.label(RichText::new("Events").strong());
+                });
+            }
         });
 
+    let hist_row_height = if compact_hist { 38.0_f32 } else { 21.0_f32 };
     ScrollArea::vertical()
         .id_salt("history_10k_scroll")
         .auto_shrink([false, false])
-        .show_rows(ui, 21.0, visible_len, |ui, range| {
+        .show_rows(ui, hist_row_height, visible_len, |ui, range| {
             for vis_idx in range {
                 let Some(&idx) = visible_indices.get(vis_idx) else {
                     continue;
@@ -973,44 +1099,97 @@ pub fn draw_app_watch_view(
                     .fill(bg)
                     .inner_margin(egui::Margin::symmetric(8, 1))
                     .show(ui, |ui| {
-                        ui.horizontal(|ui| {
-                            ui.add_sized(
-                                [64.0, 18.0],
-                                egui::Label::new(
-                                    RichText::new(rec.sequence_no.to_string()).monospace(),
-                                ),
-                            );
-                            ui.add_sized(
-                                [174.0, 18.0],
-                                egui::Label::new(RichText::new(ts_label).monospace()),
-                            );
-                            ui.add_sized(
-                                [120.0, 18.0],
-                                egui::Label::new(rec.process_status.as_str()).truncate(),
-                            );
-                            ui.add_sized(
-                                [78.0, 18.0],
-                                egui::Label::new(
-                                    RichText::new(rec.total_objects.to_string()).monospace(),
-                                ),
-                            );
-                            ui.add_sized(
-                                [72.0, 18.0],
-                                egui::Label::new(
-                                    RichText::new(format!("{:+}", rec.delta_total_objects))
+                        if compact_hist {
+                            ui.vertical(|ui| {
+                                ui.horizontal_wrapped(|ui| {
+                                    ui.label(
+                                        RichText::new(format!("#{}", rec.sequence_no))
+                                            .monospace()
+                                            .small(),
+                                    );
+                                    ui.label(RichText::new(ts_label).monospace().small());
+                                    ui.label(
+                                        RichText::new(format!("Obj:{}", rec.total_objects))
+                                            .monospace()
+                                            .small(),
+                                    );
+                                    ui.label(
+                                        RichText::new(format!("{:+}", rec.delta_total_objects))
+                                            .monospace()
+                                            .small()
+                                            .color(delta_color(rec.delta_total_objects, pal)),
+                                    );
+                                    ui.label(
+                                        RichText::new(format_bytes_compact(
+                                            rec.total_estimated_bytes,
+                                        ))
                                         .monospace()
-                                        .color(delta_color(rec.delta_total_objects, pal)),
-                                ),
-                            );
-                            ui.add_sized(
-                                [90.0, 18.0],
-                                egui::Label::new(
-                                    RichText::new(format_bytes_compact(rec.total_estimated_bytes))
+                                        .small(),
+                                    );
+                                });
+                                ui.horizontal_wrapped(|ui| {
+                                    ui.label(
+                                        RichText::new(rec.process_status.as_str())
+                                            .small()
+                                            .color(pal.text_muted),
+                                    );
+                                    ui.add(
+                                        egui::Label::new(
+                                            RichText::new(events_text)
+                                                .small()
+                                                .color(pal.text_muted),
+                                        )
+                                        .wrap(),
+                                    );
+                                });
+                            });
+                        } else {
+                            ui.horizontal(|ui| {
+                                ui.add_sized(
+                                    [58.0, 18.0],
+                                    egui::Label::new(
+                                        RichText::new(rec.sequence_no.to_string()).monospace(),
+                                    ),
+                                );
+                                ui.add_sized(
+                                    [168.0, 18.0],
+                                    egui::Label::new(RichText::new(ts_label).monospace()),
+                                );
+                                ui.add_sized(
+                                    [112.0, 18.0],
+                                    egui::Label::new(rec.process_status.as_str()).wrap(),
+                                );
+                                ui.add_sized(
+                                    [72.0, 18.0],
+                                    egui::Label::new(
+                                        RichText::new(rec.total_objects.to_string()).monospace(),
+                                    ),
+                                );
+                                ui.add_sized(
+                                    [66.0, 18.0],
+                                    egui::Label::new(
+                                        RichText::new(format!("{:+}", rec.delta_total_objects))
+                                            .monospace()
+                                            .color(delta_color(rec.delta_total_objects, pal)),
+                                    ),
+                                );
+                                ui.add_sized(
+                                    [84.0, 18.0],
+                                    egui::Label::new(
+                                        RichText::new(format_bytes_compact(
+                                            rec.total_estimated_bytes,
+                                        ))
                                         .monospace(),
-                                ),
-                            );
-                            ui.label(RichText::new(events_text).small().color(pal.text_muted));
-                        });
+                                    ),
+                                );
+                                ui.add(
+                                    egui::Label::new(
+                                        RichText::new(events_text).small().color(pal.text_muted),
+                                    )
+                                    .wrap(),
+                                );
+                            });
+                        }
                     })
                     .response
                     .interact(egui::Sense::click());
@@ -1299,23 +1478,34 @@ fn draw_pipeline_hero_card(
                         .corner_radius(CornerRadius::same(5))
                         .inner_margin(egui::Margin::symmetric(10, 6))
                         .show(ui, |ui| {
-                            ui.set_max_width(210.0);
+                            ui.set_max_width((ui.available_width() - 4.0).clamp(120.0, 210.0));
                             ui.vertical(|ui| {
-                                ui.label(
-                                    RichText::new(stage.stage_name(lang))
-                                        .small()
-                                        .strong()
-                                        .color(pal.accent),
+                                ui.add(
+                                    egui::Label::new(
+                                        RichText::new(stage.stage_name(lang))
+                                            .small()
+                                            .strong()
+                                            .color(pal.accent),
+                                    )
+                                    .wrap(),
                                 );
-                                ui.label(
-                                    RichText::new(&stage.value)
-                                        .monospace()
-                                        .strong()
-                                        .color(pal.text_primary),
+                                ui.add(
+                                    egui::Label::new(
+                                        RichText::new(&stage.value)
+                                            .monospace()
+                                            .strong()
+                                            .color(pal.text_primary),
+                                    )
+                                    .wrap(),
                                 );
                                 let expl = stage.explanation(lang);
                                 if !expl.is_empty() {
-                                    ui.label(RichText::new(expl).small().color(pal.text_muted));
+                                    ui.add(
+                                        egui::Label::new(
+                                            RichText::new(expl).small().color(pal.text_muted),
+                                        )
+                                        .wrap(),
+                                    );
                                 }
                             });
                         });
@@ -1506,37 +1696,44 @@ fn draw_category_body(
             if ds.processes.is_empty() {
                 ui.label(RichText::new("—").small().color(pal.text_muted));
             } else {
-                egui::Grid::new("ds_procs_grid")
-                    .striped(true)
-                    .spacing([12.0, 4.0])
-                    .show(ui, |ui| {
-                        ui.label(RichText::new("PID").strong().small());
-                        ui.label(
-                            RichText::new(if lang == Language::Ru {
-                                "Роль"
-                            } else {
-                                "Role"
-                            })
-                            .strong()
-                            .small(),
-                        );
-                        ui.label(RichText::new("comm").strong().small());
-                        ui.label(RichText::new("cmdline (sanitized)").strong().small());
-                        ui.end_row();
-                        for p in &ds.processes {
-                            if !sys_ui.matches_text(&p.comm)
-                                && !sys_ui.matches_text(&p.cmdline)
-                                && !sys_ui.matches_text(p.role.label(lang))
-                            {
-                                continue;
-                            }
-                            ui.label(RichText::new(p.pid.to_string()).monospace().small());
-                            ui.label(RichText::new(p.role.label(lang)).small().color(pal.accent));
-                            ui.label(RichText::new(&p.comm).monospace().small());
-                            ui.label(RichText::new(&p.cmdline).monospace().small());
-                            ui.end_row();
-                        }
-                    });
+                let mut row_idx = 0usize;
+                for p in &ds.processes {
+                    if !sys_ui.matches_text(&p.comm)
+                        && !sys_ui.matches_text(&p.cmdline)
+                        && !sys_ui.matches_text(p.role.label(lang))
+                    {
+                        continue;
+                    }
+                    let bg = if row_idx % 2 == 0 {
+                        Color32::TRANSPARENT
+                    } else {
+                        pal.bg_card_alt.gamma_multiply(0.55)
+                    };
+                    row_idx += 1;
+                    Frame::new()
+                        .fill(bg)
+                        .inner_margin(egui::Margin::symmetric(6, 3))
+                        .show(ui, |ui| {
+                            ui.horizontal_wrapped(|ui| {
+                                ui.label(
+                                    RichText::new(format!("PID {}", p.pid)).monospace().small(),
+                                );
+                                ui.label(
+                                    RichText::new(p.role.label(lang)).small().color(pal.accent),
+                                );
+                                ui.label(RichText::new(&p.comm).monospace().small().strong());
+                            });
+                            ui.add(
+                                egui::Label::new(
+                                    RichText::new(&p.cmdline)
+                                        .monospace()
+                                        .small()
+                                        .color(pal.text_muted),
+                                )
+                                .wrap(),
+                            );
+                        });
+                }
             }
 
             ui.add_space(6.0);
@@ -1548,58 +1745,38 @@ fn draw_category_body(
             if ds.sockets.is_empty() {
                 ui.label(RichText::new("—").small().color(pal.text_muted));
             } else {
-                egui::Grid::new("ds_socks_grid")
-                    .striped(true)
-                    .spacing([12.0, 4.0])
-                    .show(ui, |ui| {
-                        ui.label(
-                            RichText::new(if lang == Language::Ru {
-                                "Тип"
-                            } else {
-                                "Kind"
-                            })
-                            .strong()
-                            .small(),
-                        );
-                        ui.label(
-                            RichText::new(if lang == Language::Ru {
-                                "Путь"
-                            } else {
-                                "Path"
-                            })
-                            .strong()
-                            .small(),
-                        );
-                        ui.label(
-                            RichText::new(if lang == Language::Ru {
-                                "Доступ"
-                            } else {
-                                "Access"
-                            })
-                            .strong()
-                            .small(),
-                        );
-                        ui.label("");
-                        ui.end_row();
-                        for s in &ds.sockets {
-                            if !sys_ui.matches_text(&s.path) && !sys_ui.matches_text(s.kind.label())
-                            {
-                                continue;
-                            }
-                            ui.label(RichText::new(s.kind.label()).small());
-                            ui.label(RichText::new(&s.path).monospace().small());
-                            let (acc_txt, acc_col) = if s.accessible {
-                                ("OK", pal.ok)
-                            } else {
-                                ("DENIED", pal.orphaned)
-                            };
-                            ui.label(RichText::new(acc_txt).small().strong().color(acc_col));
-                            if ui.small_button("Copy").clicked() {
-                                actions.copy_text = Some(s.path.clone());
-                            }
-                            ui.end_row();
-                        }
-                    });
+                let mut row_idx = 0usize;
+                for s in &ds.sockets {
+                    if !sys_ui.matches_text(&s.path) && !sys_ui.matches_text(s.kind.label()) {
+                        continue;
+                    }
+                    let bg = if row_idx % 2 == 0 {
+                        Color32::TRANSPARENT
+                    } else {
+                        pal.bg_card_alt.gamma_multiply(0.55)
+                    };
+                    row_idx += 1;
+                    Frame::new()
+                        .fill(bg)
+                        .inner_margin(egui::Margin::symmetric(6, 3))
+                        .show(ui, |ui| {
+                            ui.horizontal_wrapped(|ui| {
+                                ui.label(RichText::new(s.kind.label()).small().strong());
+                                let (acc_txt, acc_col) = if s.accessible {
+                                    ("OK", pal.ok)
+                                } else {
+                                    ("DENIED", pal.orphaned)
+                                };
+                                ui.label(RichText::new(acc_txt).small().strong().color(acc_col));
+                                if ui.small_button("Copy").clicked() {
+                                    actions.copy_text = Some(s.path.clone());
+                                }
+                            });
+                            ui.add(
+                                egui::Label::new(RichText::new(&s.path).monospace().small()).wrap(),
+                            );
+                        });
+                }
             }
 
             ui.add_space(6.0);
@@ -1617,60 +1794,43 @@ fn draw_category_body(
             if ds.auth_candidates.is_empty() {
                 ui.label(RichText::new("—").small().color(pal.text_muted));
             } else {
-                egui::Grid::new("ds_auth_grid")
-                    .striped(true)
-                    .spacing([12.0, 4.0])
-                    .show(ui, |ui| {
-                        ui.label(
-                            RichText::new(if lang == Language::Ru {
-                                "Путь"
-                            } else {
-                                "Path"
-                            })
-                            .strong()
-                            .small(),
-                        );
-                        ui.label(
-                            RichText::new(if lang == Language::Ru {
-                                "Статус"
-                            } else {
-                                "Status"
-                            })
-                            .strong()
-                            .small(),
-                        );
-                        ui.label(
-                            RichText::new(if lang == Language::Ru {
-                                "Размер"
-                            } else {
-                                "Size"
-                            })
-                            .strong()
-                            .small(),
-                        );
-                        ui.label("");
-                        ui.end_row();
-                        for a in &ds.auth_candidates {
-                            if !sys_ui.matches_text(&a.path) {
-                                continue;
-                            }
-                            ui.label(RichText::new(&a.path).monospace().small());
-                            ui.label(
-                                RichText::new(a.status.label(lang))
-                                    .small()
-                                    .strong()
-                                    .color(source_status_color(a.status, pal)),
+                let mut row_idx = 0usize;
+                for a in &ds.auth_candidates {
+                    if !sys_ui.matches_text(&a.path) {
+                        continue;
+                    }
+                    let bg = if row_idx % 2 == 0 {
+                        Color32::TRANSPARENT
+                    } else {
+                        pal.bg_card_alt.gamma_multiply(0.55)
+                    };
+                    row_idx += 1;
+                    Frame::new()
+                        .fill(bg)
+                        .inner_margin(egui::Margin::symmetric(6, 3))
+                        .show(ui, |ui| {
+                            ui.horizontal_wrapped(|ui| {
+                                ui.label(
+                                    RichText::new(a.status.label(lang))
+                                        .small()
+                                        .strong()
+                                        .color(source_status_color(a.status, pal)),
+                                );
+                                let sz = a
+                                    .size_bytes
+                                    .map_or_else(|| "—".to_owned(), format_bytes_compact);
+                                ui.label(
+                                    RichText::new(sz).monospace().small().color(pal.text_muted),
+                                );
+                                if ui.small_button("Copy").clicked() {
+                                    actions.copy_text = Some(a.path.clone());
+                                }
+                            });
+                            ui.add(
+                                egui::Label::new(RichText::new(&a.path).monospace().small()).wrap(),
                             );
-                            let sz = a
-                                .size_bytes
-                                .map_or_else(|| "—".to_owned(), format_bytes_compact);
-                            ui.label(RichText::new(sz).monospace().small());
-                            if ui.small_button("Copy").clicked() {
-                                actions.copy_text = Some(a.path.clone());
-                            }
-                            ui.end_row();
-                        }
-                    });
+                        });
+                }
             }
         }
         InfoCategory::GraphicsAndMonitors => {
@@ -1745,54 +1905,74 @@ fn draw_category_body(
                 };
                 ui.label(RichText::new(no_mon).small().color(pal.text_muted));
             } else {
-                egui::Grid::new("gfx_connectors_grid")
-                    .striped(true)
-                    .spacing([12.0, 4.0])
-                    .show(ui, |ui| {
-                        ui.label(RichText::new("Connector").strong().small());
-                        ui.label(RichText::new("RandR").strong().small());
-                        ui.label(RichText::new("Status").strong().small());
-                        ui.label(RichText::new("Enabled").strong().small());
-                        ui.label(RichText::new("DPMS").strong().small());
-                        ui.label(RichText::new("Preferred").strong().small());
-                        ui.label(RichText::new("EDID").strong().small());
-                        ui.end_row();
-                        for c in &g.connectors {
-                            let alias = c.randr_alias();
-                            if !sys_ui.matches_text(&c.name)
-                                && !sys_ui.matches_text(&alias)
-                                && !sys_ui.matches_text(&c.status)
-                            {
-                                continue;
-                            }
-                            let connected = c.status.eq_ignore_ascii_case("connected");
-                            ui.label(RichText::new(&c.name).monospace().small());
-                            ui.label(
-                                RichText::new(alias)
-                                    .monospace()
-                                    .small()
-                                    .color(pal.text_muted),
-                            );
-                            ui.label(
-                                RichText::new(&c.status)
-                                    .small()
-                                    .strong()
-                                    .color(if connected { pal.ok } else { pal.text_muted }),
-                            );
-                            ui.label(RichText::new(c.enabled.as_deref().unwrap_or("—")).small());
-                            ui.label(RichText::new(c.dpms.as_deref().unwrap_or("—")).small());
-                            ui.label(
-                                RichText::new(c.preferred_mode.as_deref().unwrap_or("—"))
+                let mut row_idx = 0usize;
+                for c in &g.connectors {
+                    let alias = c.randr_alias();
+                    if !sys_ui.matches_text(&c.name)
+                        && !sys_ui.matches_text(&alias)
+                        && !sys_ui.matches_text(&c.status)
+                    {
+                        continue;
+                    }
+                    let bg = if row_idx % 2 == 0 {
+                        Color32::TRANSPARENT
+                    } else {
+                        pal.bg_card_alt.gamma_multiply(0.55)
+                    };
+                    row_idx += 1;
+                    let connected = c.status.eq_ignore_ascii_case("connected");
+                    let edid = c
+                        .edid_bytes
+                        .map_or_else(|| "—".to_owned(), |b| format!("{b} B"));
+                    Frame::new()
+                        .fill(bg)
+                        .inner_margin(egui::Margin::symmetric(6, 3))
+                        .show(ui, |ui| {
+                            ui.horizontal_wrapped(|ui| {
+                                ui.label(RichText::new(&c.name).monospace().small().strong());
+                                ui.label(
+                                    RichText::new(format!("({alias})"))
+                                        .monospace()
+                                        .small()
+                                        .color(pal.text_muted),
+                                );
+                                ui.label(
+                                    RichText::new(&c.status)
+                                        .small()
+                                        .strong()
+                                        .color(if connected { pal.ok } else { pal.text_muted }),
+                                );
+                                ui.label(
+                                    RichText::new(format!(
+                                        "Enabled: {}",
+                                        c.enabled.as_deref().unwrap_or("—")
+                                    ))
+                                    .small(),
+                                );
+                                ui.label(
+                                    RichText::new(format!(
+                                        "DPMS: {}",
+                                        c.dpms.as_deref().unwrap_or("—")
+                                    ))
+                                    .small(),
+                                );
+                                ui.label(
+                                    RichText::new(format!(
+                                        "Mode: {}",
+                                        c.preferred_mode.as_deref().unwrap_or("—")
+                                    ))
                                     .monospace()
                                     .small(),
-                            );
-                            let edid = c
-                                .edid_bytes
-                                .map_or_else(|| "—".to_owned(), |b| format!("{b} B"));
-                            ui.label(RichText::new(edid).monospace().small());
-                            ui.end_row();
-                        }
-                    });
+                                );
+                                ui.label(
+                                    RichText::new(format!("EDID: {edid}"))
+                                        .monospace()
+                                        .small()
+                                        .color(pal.text_muted),
+                                );
+                            });
+                        });
+                }
             }
 
             ui.add_space(6.0);
@@ -1815,33 +1995,44 @@ fn draw_category_body(
             if !g.framebuffers.is_empty() {
                 ui.add_space(6.0);
                 ui.label(RichText::new(format!("Framebuffer ({})", g.framebuffers.len())).strong());
-                egui::Grid::new("gfx_fb_grid")
-                    .striped(true)
-                    .spacing([12.0, 4.0])
-                    .show(ui, |ui| {
-                        ui.label(RichText::new("Device").strong().small());
-                        ui.label(RichText::new("Driver").strong().small());
-                        ui.label(RichText::new("Virtual Size").strong().small());
-                        ui.label(RichText::new("BPP").strong().small());
-                        ui.end_row();
-                        for fb in &g.framebuffers {
-                            ui.label(RichText::new(&fb.name).monospace().small());
-                            ui.label(
-                                RichText::new(fb.driver_name.as_deref().unwrap_or("—")).small(),
-                            );
-                            ui.label(
-                                RichText::new(fb.virtual_size.as_deref().unwrap_or("—"))
+                for (row_idx, fb) in g.framebuffers.iter().enumerate() {
+                    let bg = if row_idx % 2 == 0 {
+                        Color32::TRANSPARENT
+                    } else {
+                        pal.bg_card_alt.gamma_multiply(0.55)
+                    };
+                    Frame::new()
+                        .fill(bg)
+                        .inner_margin(egui::Margin::symmetric(6, 3))
+                        .show(ui, |ui| {
+                            ui.horizontal_wrapped(|ui| {
+                                ui.label(RichText::new(&fb.name).monospace().small().strong());
+                                ui.label(
+                                    RichText::new(format!(
+                                        "driver: {}",
+                                        fb.driver_name.as_deref().unwrap_or("—")
+                                    ))
+                                    .small(),
+                                );
+                                ui.label(
+                                    RichText::new(format!(
+                                        "size: {}",
+                                        fb.virtual_size.as_deref().unwrap_or("—")
+                                    ))
                                     .monospace()
                                     .small(),
-                            );
-                            ui.label(
-                                RichText::new(fb.bits_per_pixel.as_deref().unwrap_or("—"))
+                                );
+                                ui.label(
+                                    RichText::new(format!(
+                                        "bpp: {}",
+                                        fb.bits_per_pixel.as_deref().unwrap_or("—")
+                                    ))
                                     .monospace()
                                     .small(),
-                            );
-                            ui.end_row();
-                        }
-                    });
+                                );
+                            });
+                        });
+                }
             }
         }
         InfoCategory::FontsAndLibraries => {
@@ -1878,99 +2069,102 @@ fn draw_category_body(
                 }
             };
             ui.label(RichText::new(libs_hdr).strong());
-            egui::Grid::new("gui_libs_grid")
-                .striped(true)
-                .spacing([12.0, 4.0])
-                .show(ui, |ui| {
-                    ui.label(RichText::new("Library").strong().small());
-                    ui.label(
-                        RichText::new(if lang == Language::Ru {
-                            "Статус / Путь"
-                        } else {
-                            "Status / Path"
-                        })
-                        .strong()
-                        .small(),
-                    );
-                    ui.label(
-                        RichText::new(if lang == Language::Ru {
-                            "Назначение"
-                        } else {
-                            "Purpose"
-                        })
-                        .strong()
-                        .small(),
-                    );
-                    ui.end_row();
-                    for lib in &g.gui_libraries {
-                        if !sys_ui.matches_text(lib.name)
-                            && !lib
-                                .found_path
-                                .as_deref()
-                                .is_some_and(|p| sys_ui.matches_text(p))
-                            && !sys_ui.matches_text(lib.purpose(lang))
-                        {
-                            continue;
-                        }
-                        ui.label(RichText::new(lib.name).monospace().small());
-                        match lib.found_path {
-                            Some(ref path) => {
-                                ui.label(RichText::new(path).monospace().small().color(pal.ok));
+            let mut row_idx = 0usize;
+            for lib in &g.gui_libraries {
+                if !sys_ui.matches_text(lib.name)
+                    && !lib
+                        .found_path
+                        .as_deref()
+                        .is_some_and(|p| sys_ui.matches_text(p))
+                    && !sys_ui.matches_text(lib.purpose(lang))
+                {
+                    continue;
+                }
+                let bg = if row_idx % 2 == 0 {
+                    Color32::TRANSPARENT
+                } else {
+                    pal.bg_card_alt.gamma_multiply(0.55)
+                };
+                row_idx += 1;
+                Frame::new()
+                    .fill(bg)
+                    .inner_margin(egui::Margin::symmetric(6, 3))
+                    .show(ui, |ui| {
+                        ui.horizontal_wrapped(|ui| {
+                            ui.label(RichText::new(lib.name).monospace().small().strong());
+                            match lib.found_path {
+                                Some(ref path) => {
+                                    ui.add(
+                                        egui::Label::new(
+                                            RichText::new(path).monospace().small().color(pal.ok),
+                                        )
+                                        .wrap(),
+                                    );
+                                }
+                                None => {
+                                    ui.label(
+                                        RichText::new(if lang == Language::Ru {
+                                            "не найдена"
+                                        } else {
+                                            "missing"
+                                        })
+                                        .small()
+                                        .color(pal.text_muted),
+                                    );
+                                }
                             }
-                            None => {
-                                ui.label(
-                                    RichText::new(if lang == Language::Ru {
-                                        "не найдена"
-                                    } else {
-                                        "missing"
-                                    })
+                        });
+                        ui.add(
+                            egui::Label::new(
+                                RichText::new(lib.purpose(lang))
                                     .small()
                                     .color(pal.text_muted),
-                                );
-                            }
-                        }
-                        ui.label(
-                            RichText::new(lib.purpose(lang))
-                                .small()
-                                .color(pal.text_muted),
+                            )
+                            .wrap(),
                         );
-                        ui.end_row();
-                    }
-                });
+                    });
+            }
         }
     }
 }
 
 fn draw_kv_grid(
     ui: &mut Ui,
-    id_salt: &str,
+    _id_salt: &str,
     rows: &[(&str, Option<&str>)],
     sys_ui: &SystemDisplayUiState,
     pal: Palette,
     actions: &mut ViewActions,
 ) {
-    egui::Grid::new(id_salt)
-        .striped(true)
-        .num_columns(3)
-        .spacing([14.0, 4.0])
-        .show(ui, |ui| {
-            for (label, value_opt) in rows {
-                let value = value_opt.unwrap_or("—");
-                if !sys_ui.matches_text(label) && !sys_ui.matches_text(value) {
-                    continue;
-                }
-                ui.label(RichText::new(*label).small().color(pal.text_muted));
-                ui.label(RichText::new(value).monospace().small());
-                if value_opt.is_some() {
-                    if ui.small_button("Copy").clicked() {
+    let mut row_idx = 0usize;
+    for (label, value_opt) in rows {
+        let value = value_opt.unwrap_or("—");
+        if !sys_ui.matches_text(label) && !sys_ui.matches_text(value) {
+            continue;
+        }
+        let bg = if row_idx % 2 == 0 {
+            Color32::TRANSPARENT
+        } else {
+            pal.bg_card_alt.gamma_multiply(0.55)
+        };
+        row_idx += 1;
+        Frame::new()
+            .fill(bg)
+            .inner_margin(egui::Margin::symmetric(6, 2))
+            .show(ui, |ui| {
+                ui.horizontal_wrapped(|ui| {
+                    ui.label(
+                        RichText::new(format!("{label}:"))
+                            .small()
+                            .color(pal.text_muted),
+                    );
+                    ui.add(egui::Label::new(RichText::new(value).monospace().small()).wrap());
+                    if value_opt.is_some() && ui.small_button("Copy").clicked() {
                         actions.copy_text = Some(value.to_owned());
                     }
-                } else {
-                    ui.label("");
-                }
-                ui.end_row();
-            }
-        });
+                });
+            });
+    }
 }
 
 fn draw_data_sources_section(
@@ -2027,99 +2221,66 @@ fn draw_data_sources_section(
 
             ui.add_space(6.0);
 
-            ScrollArea::horizontal()
-                .id_salt("sys_sources_hscroll")
-                .show(ui, |ui| {
-                    egui::Grid::new("sys_sources_grid")
-                        .striped(true)
-                        .spacing([10.0, 4.0])
-                        .show(ui, |ui| {
+            for (row_idx, src) in filtered.iter().enumerate() {
+                let bg = if row_idx % 2 == 0 {
+                    Color32::TRANSPARENT
+                } else {
+                    pal.bg_card_alt.gamma_multiply(0.55)
+                };
+                Frame::new()
+                    .fill(bg)
+                    .inner_margin(egui::Margin::symmetric(6, 4))
+                    .show(ui, |ui| {
+                        ui.horizontal_wrapped(|ui| {
                             ui.label(
-                                RichText::new(if lang == Language::Ru {
-                                    "Категория"
-                                } else {
-                                    "Category"
-                                })
-                                .strong()
-                                .small(),
+                                RichText::new(src.category.title(lang))
+                                    .small()
+                                    .color(pal.text_muted),
+                            );
+                            ui.label(RichText::new("·").small().color(pal.text_muted));
+                            ui.label(RichText::new(src.kind.label(lang)).small().strong());
+                            ui.label(
+                                RichText::new(src.status.label(lang))
+                                    .small()
+                                    .strong()
+                                    .color(source_status_color(src.status, pal)),
                             );
                             ui.label(
-                                RichText::new(if lang == Language::Ru {
-                                    "Тип"
-                                } else {
-                                    "Type"
-                                })
-                                .strong()
-                                .small(),
+                                RichText::new(format!("{} µs", src.duration_us))
+                                    .monospace()
+                                    .small()
+                                    .color(pal.text_muted),
                             );
-                            ui.label(
-                                RichText::new(if lang == Language::Ru {
-                                    "Путь / Ключ"
-                                } else {
-                                    "Path / Key"
-                                })
-                                .strong()
-                                .small(),
-                            );
-                            ui.label(
-                                RichText::new(if lang == Language::Ru {
-                                    "Статус"
-                                } else {
-                                    "Status"
-                                })
-                                .strong()
-                                .small(),
-                            );
-                            ui.label(
-                                RichText::new(if lang == Language::Ru {
-                                    "Назначение"
-                                } else {
-                                    "What it explains"
-                                })
-                                .strong()
-                                .small(),
-                            );
-                            ui.label(
-                                RichText::new(if lang == Language::Ru {
-                                    "Результат"
-                                } else {
-                                    "Parsed Summary"
-                                })
-                                .strong()
-                                .small(),
-                            );
-                            ui.label(RichText::new("µs").strong().small());
-                            ui.label("");
-                            ui.end_row();
-
-                            for src in &filtered {
-                                ui.label(
-                                    RichText::new(src.category.title(lang))
-                                        .small()
-                                        .color(pal.text_muted),
-                                );
-                                ui.label(RichText::new(src.kind.label(lang)).small());
-                                ui.label(RichText::new(&src.location).monospace().small());
-                                ui.label(
-                                    RichText::new(src.status.label(lang))
-                                        .small()
-                                        .strong()
-                                        .color(source_status_color(src.status, pal)),
-                                );
-                                ui.label(RichText::new(src.purpose(lang)).small());
-                                ui.label(RichText::new(&src.summary).monospace().small());
-                                ui.label(
-                                    RichText::new(src.duration_us.to_string())
-                                        .monospace()
-                                        .small(),
-                                );
-                                if ui.small_button("Copy").clicked() {
-                                    actions.copy_text = Some(src.location.clone());
-                                }
-                                ui.end_row();
+                            if ui.small_button("Copy").clicked() {
+                                actions.copy_text = Some(src.location.clone());
                             }
                         });
-                });
+                        ui.add(
+                            egui::Label::new(RichText::new(&src.location).monospace().small())
+                                .wrap(),
+                        );
+                        ui.horizontal_wrapped(|ui| {
+                            ui.add(
+                                egui::Label::new(
+                                    RichText::new(src.purpose(lang))
+                                        .small()
+                                        .color(pal.text_muted),
+                                )
+                                .wrap(),
+                            );
+                            if !src.summary.is_empty() {
+                                ui.add(
+                                    egui::Label::new(
+                                        RichText::new(format!("→ {}", src.summary))
+                                            .monospace()
+                                            .small(),
+                                    )
+                                    .wrap(),
+                                );
+                            }
+                        });
+                    });
+            }
         });
 }
 
@@ -2215,7 +2376,9 @@ fn draw_system_debug_diagnostics(
                                 .small()
                                 .color(pal.accent),
                         );
-                        ui.label(RichText::new(&s.location).monospace().small());
+                        ui.add(
+                            egui::Label::new(RichText::new(&s.location).monospace().small()).wrap(),
+                        );
                         if ui.small_button("Copy").clicked() {
                             actions.copy_text = Some(s.location.clone());
                         }
@@ -2231,7 +2394,12 @@ fn draw_system_debug_diagnostics(
                 };
                 ui.label(RichText::new(warn_lbl).small().strong().color(pal.growing));
                 for w in &profile.warnings {
-                    ui.label(RichText::new(format!("• {w}")).small().color(pal.growing));
+                    ui.add(
+                        egui::Label::new(
+                            RichText::new(format!("• {w}")).small().color(pal.growing),
+                        )
+                        .wrap(),
+                    );
                 }
             }
         });
@@ -2275,11 +2443,14 @@ pub fn draw_debug_drawer(ui: &mut Ui, log_buffer: &DebugLogBuffer, lang: Languag
                             LogLevel::Info => pal.text_primary,
                             LogLevel::Debug | LogLevel::Trace => pal.text_muted,
                         };
-                        ui.label(
-                            RichText::new(entry.format_line())
-                                .monospace()
-                                .small()
-                                .color(color),
+                        ui.add(
+                            egui::Label::new(
+                                RichText::new(entry.format_line())
+                                    .monospace()
+                                    .small()
+                                    .color(color),
+                            )
+                            .wrap(),
                         );
                     }
                 });
@@ -2334,20 +2505,29 @@ fn draw_process_debug_drawer(
                     );
                 });
                 if let Some(ref exe) = m.exe_path {
-                    ui.label(
-                        RichText::new(format!("exe: {}", exe.display()))
-                            .monospace()
-                            .small(),
+                    ui.add(
+                        egui::Label::new(
+                            RichText::new(format!("exe: {}", exe.display()))
+                                .monospace()
+                                .small(),
+                        )
+                        .wrap(),
                     );
                 }
                 if let Some(ref cmd) = m.cmdline_redacted {
-                    ui.label(RichText::new(format!("cmd: {cmd}")).monospace().small());
+                    ui.add(
+                        egui::Label::new(RichText::new(format!("cmd: {cmd}")).monospace().small())
+                            .wrap(),
+                    );
                 }
                 if !m.window_titles.is_empty() {
-                    ui.label(
-                        RichText::new(format!("windows: {}", m.window_titles.join(" | ")))
-                            .monospace()
-                            .small(),
+                    ui.add(
+                        egui::Label::new(
+                            RichText::new(format!("windows: {}", m.window_titles.join(" | ")))
+                                .monospace()
+                                .small(),
+                        )
+                        .wrap(),
                     );
                 }
             }
@@ -2394,7 +2574,7 @@ fn draw_kpi_chip(ui: &mut Ui, pal: Palette, label: &str, value: &str, value_colo
         .corner_radius(CornerRadius::same(5))
         .inner_margin(egui::Margin::symmetric(8, 4))
         .show(ui, |ui| {
-            ui.horizontal(|ui| {
+            ui.horizontal_wrapped(|ui| {
                 ui.label(
                     RichText::new(format!("{label}:"))
                         .small()
@@ -2418,10 +2598,13 @@ fn draw_error_banner(
         .corner_radius(CornerRadius::same(6))
         .inner_margin(egui::Margin::same(10))
         .show(ui, |ui| {
-            ui.label(
-                RichText::new(err.format_human(lang, show_debug))
-                    .monospace()
-                    .color(pal.text_primary),
+            ui.add(
+                egui::Label::new(
+                    RichText::new(err.format_human(lang, show_debug))
+                        .monospace()
+                        .color(pal.text_primary),
+                )
+                .wrap(),
             );
         });
 }
@@ -2441,6 +2624,27 @@ fn sort_header(ui: &mut Ui, vm: &mut GuiViewModel, title: &str, key: AppListSort
         egui::Button::new(RichText::new(format!("{title}{arrow}")).strong()).frame(false),
     );
     if resp.clicked() {
+        vm.toggle_sort(key);
+    }
+}
+
+fn sort_header_auto(ui: &mut Ui, vm: &mut GuiViewModel, title: &str, key: AppListSortKey) {
+    let arrow = if vm.sort_key == key {
+        if vm.sort_descending {
+            " ↓"
+        } else {
+            " ↑"
+        }
+    } else {
+        ""
+    };
+    if ui
+        .add(
+            egui::Button::new(RichText::new(format!("{title}{arrow}")).small().strong())
+                .frame(false),
+        )
+        .clicked()
+    {
         vm.toggle_sort(key);
     }
 }

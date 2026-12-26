@@ -12,7 +12,7 @@ use display_inspector_core::{
     ResourceKind, ResourceTypeId, SourceAccessStatus, SystemDisplayProfile, TickRecord,
 };
 
-use super::fonts::{clamp_zoom, step_zoom};
+use super::fonts::{clamp_zoom, step_zoom, DEFAULT_ZOOM_FACTOR};
 use super::theme::ThemeMode;
 
 /// Top-level navigation tabs pinned in the GUI top bar.
@@ -396,7 +396,7 @@ impl GuiViewModel {
             watch_sub_tab: AppWatchSubTab::Overview,
             visual: super::visual_vm::VisualTabState::default(),
             theme: ThemeMode::Dark,
-            zoom_factor: 1.0,
+            zoom_factor: DEFAULT_ZOOM_FACTOR,
             show_debug_drawer: initial_debug,
             show_process_drawer: false,
             hide_unchanged: false,
@@ -517,9 +517,9 @@ impl GuiViewModel {
         self.zoom_factor
     }
 
-    /// Resets UI zoom to `100%`.
+    /// Resets UI zoom to `DEFAULT_ZOOM_FACTOR` (`150%`).
     pub fn zoom_reset(&mut self) {
-        self.zoom_factor = clamp_zoom(1.0);
+        self.zoom_factor = clamp_zoom(DEFAULT_ZOOM_FACTOR);
     }
 
     /// Sets a toast message with optional copyable path.
@@ -866,6 +866,29 @@ mod tests {
         // Clicking same category badge again clears category filter.
         ui.toggle_category_source_filter(InfoCategory::DisplayServerAndStack);
         assert_eq!(ui.category_filter, None);
+    }
+
+    #[test]
+    fn default_zoom_is_150_and_reset_restores_default() {
+        let mut vm = GuiViewModel::new(Language::En, false);
+        assert!((vm.zoom_factor - DEFAULT_ZOOM_FACTOR).abs() < f32::EPSILON);
+        assert!((vm.zoom_factor - 1.5).abs() < f32::EPSILON);
+
+        let up = vm.zoom_step(1.0);
+        assert!((up - 1.625).abs() < f32::EPSILON);
+        let down = vm.zoom_step(-2.0);
+        assert!((down - 1.375).abs() < f32::EPSILON);
+
+        vm.zoom_reset();
+        assert!((vm.zoom_factor - DEFAULT_ZOOM_FACTOR).abs() < f32::EPSILON);
+
+        // Clamp bounds respected.
+        vm.zoom_step(100.0);
+        assert!((vm.zoom_factor - super::super::fonts::MAX_ZOOM_FACTOR).abs() < f32::EPSILON);
+        vm.zoom_step(-100.0);
+        assert!((vm.zoom_factor - super::super::fonts::MIN_ZOOM_FACTOR).abs() < f32::EPSILON);
+        vm.zoom_reset();
+        assert!((vm.zoom_factor - DEFAULT_ZOOM_FACTOR).abs() < f32::EPSILON);
     }
 
     #[test]
