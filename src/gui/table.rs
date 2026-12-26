@@ -107,6 +107,153 @@ pub fn breakdown_min_table_width_pt() -> f32 {
     min_sum + BREAKDOWN_TABLE_PARAMS.total_overhead(BREAKDOWN_COLUMNS.len())
 }
 
+/// Shared spacing parameters for Tab 2 ("System & Display") tables.
+pub const SYS_TABLE_PARAMS: TableLayoutParams = TableLayoutParams {
+    col_gap: 8.0,
+    frame_h_margin: 6.0,
+    reserve_scrollbar: false,
+};
+
+pub const SYS_KV_COLS: &[ColumnSpec] = &[
+    ColumnSpec::flex("param", 108.0, Some(185.0), 1.0, ColumnAlign::Left),
+    ColumnSpec::flex("value", 120.0, None, 1.8, ColumnAlign::Left),
+    ColumnSpec::flex("explanation", 150.0, None, 2.2, ColumnAlign::Left),
+];
+pub const SYS_KV_COLS_COMPACT: &[ColumnSpec] = &[
+    ColumnSpec::flex("param", 120.0, Some(220.0), 1.0, ColumnAlign::Left),
+    ColumnSpec::flex("value", 160.0, None, 3.0, ColumnAlign::Left),
+];
+
+pub const SYS_PROC_COLS: &[ColumnSpec] = &[
+    ColumnSpec::fixed("pid", 48.0, ColumnAlign::Right),
+    ColumnSpec::flex("role", 82.0, Some(140.0), 0.9, ColumnAlign::Left),
+    ColumnSpec::flex("comm", 72.0, Some(125.0), 0.8, ColumnAlign::Left),
+    ColumnSpec::flex("cmdline", 110.0, None, 1.8, ColumnAlign::Left),
+    ColumnSpec::flex("explanation", 130.0, None, 1.9, ColumnAlign::Left),
+];
+pub const SYS_PROC_COLS_COMPACT: &[ColumnSpec] = &[
+    ColumnSpec::fixed("pid", 48.0, ColumnAlign::Right),
+    ColumnSpec::flex("role", 90.0, Some(150.0), 1.0, ColumnAlign::Left),
+    ColumnSpec::flex("comm", 80.0, Some(140.0), 1.0, ColumnAlign::Left),
+    ColumnSpec::flex("cmdline", 140.0, None, 3.0, ColumnAlign::Left),
+];
+
+pub const SYS_SOCKET_COLS: &[ColumnSpec] = &[
+    ColumnSpec::flex("kind", 76.0, Some(115.0), 0.7, ColumnAlign::Left),
+    ColumnSpec::fixed("access", 56.0, ColumnAlign::Center),
+    ColumnSpec::flex("path", 120.0, None, 1.8, ColumnAlign::Left),
+    ColumnSpec::flex("explanation", 140.0, None, 1.9, ColumnAlign::Left),
+];
+pub const SYS_SOCKET_COLS_COMPACT: &[ColumnSpec] = &[
+    ColumnSpec::flex("kind", 84.0, Some(125.0), 0.8, ColumnAlign::Left),
+    ColumnSpec::fixed("access", 58.0, ColumnAlign::Center),
+    ColumnSpec::flex("path", 160.0, None, 3.0, ColumnAlign::Left),
+];
+
+pub const SYS_AUTH_COLS: &[ColumnSpec] = &[
+    ColumnSpec::fixed("status", 76.0, ColumnAlign::Center),
+    ColumnSpec::fixed("size", 58.0, ColumnAlign::Right),
+    ColumnSpec::flex("path", 120.0, None, 1.8, ColumnAlign::Left),
+    ColumnSpec::flex("explanation", 140.0, None, 1.9, ColumnAlign::Left),
+];
+pub const SYS_AUTH_COLS_COMPACT: &[ColumnSpec] = &[
+    ColumnSpec::fixed("status", 80.0, ColumnAlign::Center),
+    ColumnSpec::fixed("size", 62.0, ColumnAlign::Right),
+    ColumnSpec::flex("path", 160.0, None, 3.0, ColumnAlign::Left),
+];
+
+pub const SYS_GPU_COLS: &[ColumnSpec] = &[
+    ColumnSpec::fixed("card", 64.0, ColumnAlign::Left),
+    ColumnSpec::flex("driver", 70.0, Some(120.0), 0.8, ColumnAlign::Left),
+    ColumnSpec::flex("pci", 100.0, Some(170.0), 1.1, ColumnAlign::Left),
+    ColumnSpec::flex("explanation", 150.0, None, 2.3, ColumnAlign::Left),
+];
+pub const SYS_GPU_COLS_COMPACT: &[ColumnSpec] = &[
+    ColumnSpec::fixed("card", 70.0, ColumnAlign::Left),
+    ColumnSpec::flex("driver", 90.0, Some(160.0), 1.0, ColumnAlign::Left),
+    ColumnSpec::flex("pci", 130.0, None, 2.2, ColumnAlign::Left),
+];
+
+pub const SYS_CONNECTOR_COLS: &[ColumnSpec] = &[
+    ColumnSpec::flex("connector", 96.0, Some(165.0), 1.0, ColumnAlign::Left),
+    ColumnSpec::flex("state", 96.0, Some(160.0), 1.0, ColumnAlign::Left),
+    ColumnSpec::flex("mode", 96.0, Some(160.0), 1.0, ColumnAlign::Left),
+    ColumnSpec::flex("explanation", 140.0, None, 2.2, ColumnAlign::Left),
+];
+pub const SYS_CONNECTOR_COLS_COMPACT: &[ColumnSpec] = &[
+    ColumnSpec::flex("connector", 110.0, Some(190.0), 1.1, ColumnAlign::Left),
+    ColumnSpec::flex("state", 110.0, Some(190.0), 1.1, ColumnAlign::Left),
+    ColumnSpec::flex("mode", 120.0, None, 1.8, ColumnAlign::Left),
+];
+
+pub const SYS_DRI_COLS: &[ColumnSpec] = &[
+    ColumnSpec::flex("node", 100.0, Some(180.0), 1.1, ColumnAlign::Left),
+    ColumnSpec::fixed("access", 62.0, ColumnAlign::Center),
+    ColumnSpec::flex("explanation", 160.0, None, 2.6, ColumnAlign::Left),
+];
+pub const SYS_DRI_COLS_COMPACT: &[ColumnSpec] = &[
+    ColumnSpec::flex("node", 140.0, None, 2.5, ColumnAlign::Left),
+    ColumnSpec::fixed("access", 74.0, ColumnAlign::Center),
+];
+
+pub const SYS_FB_COLS: &[ColumnSpec] = &[
+    ColumnSpec::fixed("device", 62.0, ColumnAlign::Left),
+    ColumnSpec::flex("driver", 76.0, Some(140.0), 0.9, ColumnAlign::Left),
+    ColumnSpec::flex("size_bpp", 92.0, Some(150.0), 0.9, ColumnAlign::Left),
+    ColumnSpec::flex("explanation", 150.0, None, 2.2, ColumnAlign::Left),
+];
+pub const SYS_FB_COLS_COMPACT: &[ColumnSpec] = &[
+    ColumnSpec::fixed("device", 68.0, ColumnAlign::Left),
+    ColumnSpec::flex("driver", 100.0, Some(180.0), 1.0, ColumnAlign::Left),
+    ColumnSpec::flex("size_bpp", 120.0, None, 1.8, ColumnAlign::Left),
+];
+
+pub const SYS_FONT_COLS: &[ColumnSpec] = &[
+    ColumnSpec::flex("item", 90.0, Some(145.0), 0.8, ColumnAlign::Left),
+    ColumnSpec::flex("path", 130.0, None, 1.9, ColumnAlign::Left),
+    ColumnSpec::flex("explanation", 140.0, None, 2.0, ColumnAlign::Left),
+];
+pub const SYS_FONT_COLS_COMPACT: &[ColumnSpec] = &[
+    ColumnSpec::flex("item", 100.0, Some(170.0), 1.0, ColumnAlign::Left),
+    ColumnSpec::flex("path", 160.0, None, 2.8, ColumnAlign::Left),
+];
+
+pub const SYS_LIB_COLS: &[ColumnSpec] = &[
+    ColumnSpec::flex("library", 100.0, Some(175.0), 1.0, ColumnAlign::Left),
+    ColumnSpec::flex("status_path", 120.0, None, 1.8, ColumnAlign::Left),
+    ColumnSpec::flex("explanation", 150.0, None, 2.2, ColumnAlign::Left),
+];
+pub const SYS_LIB_COLS_COMPACT: &[ColumnSpec] = &[
+    ColumnSpec::flex("library", 120.0, Some(210.0), 1.0, ColumnAlign::Left),
+    ColumnSpec::flex("status_path", 160.0, None, 2.8, ColumnAlign::Left),
+];
+
+pub const SYS_SOURCE_COLS: &[ColumnSpec] = &[
+    ColumnSpec::flex("category_kind", 90.0, Some(150.0), 0.9, ColumnAlign::Left),
+    ColumnSpec::fixed("status_us", 78.0, ColumnAlign::Center),
+    ColumnSpec::flex("location", 110.0, None, 1.6, ColumnAlign::Left),
+    ColumnSpec::flex("summary", 96.0, None, 1.2, ColumnAlign::Left),
+    ColumnSpec::flex("explanation", 120.0, None, 1.7, ColumnAlign::Left),
+];
+pub const SYS_SOURCE_COLS_COMPACT: &[ColumnSpec] = &[
+    ColumnSpec::flex("category_kind", 100.0, Some(165.0), 1.0, ColumnAlign::Left),
+    ColumnSpec::fixed("status_us", 80.0, ColumnAlign::Center),
+    ColumnSpec::flex("location", 130.0, None, 2.0, ColumnAlign::Left),
+    ColumnSpec::flex("summary", 120.0, None, 1.6, ColumnAlign::Left),
+];
+
+pub const SYS_SLOW_COLS: &[ColumnSpec] = &[
+    ColumnSpec::fixed("time_us", 66.0, ColumnAlign::Right),
+    ColumnSpec::flex("source", 120.0, None, 2.0, ColumnAlign::Left),
+    ColumnSpec::fixed("status", 76.0, ColumnAlign::Center),
+    ColumnSpec::flex("explanation", 130.0, None, 1.8, ColumnAlign::Left),
+];
+pub const SYS_SLOW_COLS_COMPACT: &[ColumnSpec] = &[
+    ColumnSpec::fixed("time_us", 68.0, ColumnAlign::Right),
+    ColumnSpec::flex("source", 160.0, None, 2.6, ColumnAlign::Left),
+    ColumnSpec::fixed("status", 80.0, ColumnAlign::Center),
+];
+
 /// Minimum readable content area height (in egui points).
 pub const MIN_CONTENT_HEIGHT_PT: f32 = 420.0;
 
@@ -1028,6 +1175,76 @@ mod tests {
                     "{name} avail={avail}: expected 100% width fill, used={used}"
                 );
             }
+        }
+    }
+
+    #[test]
+    fn sys_display_tables_and_pipeline_grid_never_overflow() {
+        let tables: &[(&str, &[ColumnSpec])] = &[
+            ("SYS_KV_COLS", SYS_KV_COLS),
+            ("SYS_KV_COLS_COMPACT", SYS_KV_COLS_COMPACT),
+            ("SYS_PROC_COLS", SYS_PROC_COLS),
+            ("SYS_PROC_COLS_COMPACT", SYS_PROC_COLS_COMPACT),
+            ("SYS_SOCKET_COLS", SYS_SOCKET_COLS),
+            ("SYS_SOCKET_COLS_COMPACT", SYS_SOCKET_COLS_COMPACT),
+            ("SYS_AUTH_COLS", SYS_AUTH_COLS),
+            ("SYS_AUTH_COLS_COMPACT", SYS_AUTH_COLS_COMPACT),
+            ("SYS_GPU_COLS", SYS_GPU_COLS),
+            ("SYS_GPU_COLS_COMPACT", SYS_GPU_COLS_COMPACT),
+            ("SYS_CONNECTOR_COLS", SYS_CONNECTOR_COLS),
+            ("SYS_CONNECTOR_COLS_COMPACT", SYS_CONNECTOR_COLS_COMPACT),
+            ("SYS_DRI_COLS", SYS_DRI_COLS),
+            ("SYS_DRI_COLS_COMPACT", SYS_DRI_COLS_COMPACT),
+            ("SYS_FB_COLS", SYS_FB_COLS),
+            ("SYS_FB_COLS_COMPACT", SYS_FB_COLS_COMPACT),
+            ("SYS_FONT_COLS", SYS_FONT_COLS),
+            ("SYS_FONT_COLS_COMPACT", SYS_FONT_COLS_COMPACT),
+            ("SYS_LIB_COLS", SYS_LIB_COLS),
+            ("SYS_LIB_COLS_COMPACT", SYS_LIB_COLS_COMPACT),
+            ("SYS_SOURCE_COLS", SYS_SOURCE_COLS),
+            ("SYS_SOURCE_COLS_COMPACT", SYS_SOURCE_COLS_COMPACT),
+            ("SYS_SLOW_COLS", SYS_SLOW_COLS),
+            ("SYS_SLOW_COLS_COMPACT", SYS_SLOW_COLS_COMPACT),
+        ];
+
+        for &(name, specs) in tables {
+            let overhead = SYS_TABLE_PARAMS.total_overhead(specs.len());
+            for avail in [
+                200.0,
+                360.0,
+                SYSTEM_DISPLAY_MIN_TABLE_WIDTH_PT,
+                920.0,
+                1440.0,
+                2560.0,
+            ] {
+                let widths = solve_column_widths(avail, specs, SYS_TABLE_PARAMS);
+                assert_eq!(widths.len(), specs.len(), "{name}");
+                for &w in &widths {
+                    assert!(
+                        w.is_finite() && w >= 0.0,
+                        "{name} avail={avail}: bad width {w}"
+                    );
+                }
+                let used = widths.iter().sum::<f32>() + overhead;
+                if avail >= overhead {
+                    assert!(
+                        used <= avail + 0.5,
+                        "{name} avail={avail}: overflow used={used} > avail"
+                    );
+                }
+            }
+        }
+
+        // 6-stage Wayland + XWayland pipeline card grid containment check.
+        for avail in [160.0, 320.0, 660.0, 920.0, 1440.0, 2560.0] {
+            let grid = solve_card_grid(avail, 6, 145.0, 260.0, 6.0, 18.0);
+            assert!((1..=6).contains(&grid.cols_per_row));
+            let row_w = (grid.cols_per_row as f32) * grid.card_width
+                + ((grid.cols_per_row - 1) as f32) * (6.0 + 18.0);
+            assert!(
+                row_w <= avail + 0.5,
+                "pipeline grid overflow at avail={avail}: row_w={row_w}"
+            );
         }
     }
 }

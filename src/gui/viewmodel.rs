@@ -120,6 +120,8 @@ pub struct SystemDisplayUiState {
     pub category_filter: Option<InfoCategory>,
     pub status_filter: SourceStatusFilter,
     pub expanded_categories: BTreeSet<InfoCategory>,
+    /// Whether the contextual `Explanation` column is shown in Tab 2 tables (default `true`).
+    pub show_explanations: bool,
 }
 
 impl Default for SystemDisplayUiState {
@@ -133,6 +135,7 @@ impl Default for SystemDisplayUiState {
             category_filter: None,
             status_filter: SourceStatusFilter::All,
             expanded_categories,
+            show_explanations: true,
         }
     }
 }
@@ -226,6 +229,9 @@ impl SystemDisplayUiState {
                     || src.category.title(lang).to_lowercase().contains(&q)
                     || src.kind.label(lang).to_lowercase().contains(&q)
                     || src.status.label(lang).to_lowercase().contains(&q)
+                    || display_inspector_core::explain_source_status(src.status, lang)
+                        .to_lowercase()
+                        .contains(&q)
             })
             .collect()
     }

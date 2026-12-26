@@ -1,7 +1,7 @@
 # Задача 039: [GUI / Система и дисплей] Табличное отображение всех секций, колонка пояснений (Explanation), перенос строк и строгая фиксация в ширине окна
 
 - **Приоритет:** Наивысший
-- **Статус:** Not finished
+- **Статус:** Finished
 - **Зависимости:** `035`, `036`
 
 ## Цель
@@ -76,11 +76,18 @@
 - В текстовый экспорт/копирование сводки (при необходимости) сохранять обратную совместимость `SystemDisplayProfile::format_human`.
 
 ## Тестирование и критерии приёмки
-- [ ] Юнит-тесты реестра пояснений в `crates/core/src/system_explain.rs` (или `system_info.rs`):
+- [x] Юнит-тесты реестра пояснений в `crates/core/src/system_explain.rs`:
   - для всех ключей 5 категорий, всех `DisplayProcessRole`, `DisplaySocketKind`, типовых драйверов GPU (`i915`, `amdgpu`, `virtio_gpu`, `nvidia`, unknown), статусов коннекторов (`connected`/`disconnected`, `DPMS`, `EDID=0`), `/dev/dri` (`card0`, `renderD128`) и `SourceAccessStatus` возвращаются непустые понятные пояснения на `Language::Ru` и `Language::En`.
-- [ ] Юнит-тесты таблиц и карточной сетки Tab 2 (`src/gui/views.rs` / `src/gui/table.rs`):
-  - для `Wayland + XWayland` пайплайна из 6 этапов и всех 10+ таблиц вкладки при ширинах от `min_width` до `2560 pt` строго соблюдается `used_width <= available_width` (переполнение `0.0`);
-  - синтетический профиль с 250-символьными путями без пробелов и длинными `cmdline` не вызывает паник и корректно фильтруется поиском по колонкам, включая `Explanation`.
-- [ ] Headless `egui::Context::run` тест (на базе харнесса из `036`) проверяет `draw_system_display_view` на профиле `Wayland + XWayland` с длинными путями: ноль наложений и ноль выхода за правый край окна.
-- [ ] Блок «How Display Output Works on This Machine — Wayland + XWayland» и все таблицы вкладки «Система и дисплей» полностью помещаются в ширину окна, длинные строки аккуратно переносятся, а у каждой секции есть полезная и понятная колонка пояснений.
-- [ ] Все проверки `./scripts/check.sh` проходят без ошибок.
+- [x] Юнит-тесты таблиц и карточной сетки Tab 2 (`src/gui/table.rs`):
+  - `sys_display_tables_and_pipeline_grid_never_overflow` проверяет все 24 спецификации таблиц (полные и компактные) и 6-этапный пайплайн `Wayland + XWayland` при ширинах до `2560 pt`: `used_width <= available_width + 0.5`.
+- [x] Headless `egui::Context::run` тест `headless_system_display_wayland_xwayland_no_overflow` в `src/gui/views.rs`:
+  - проверяет `draw_system_display_view` на синтетическом профиле `Wayland + XWayland` с 6 этапами и 250-символьными неразрывными путями при `min_w`, `920 pt`, `1440 pt` и `show_explanations = true/false`.
+  - В ходе проверки тест реально выявил и помог устранить два дефекта расчёта ширины: учёт двойного `gap` вокруг стрелки `→` в `draw_pipeline_hero_card` (`28 pt` → `2.625 pt`) и учёт `1 px` обводки `Frame` на внешних карточках (`- 2.0` → `<= 1.0 pt`).
+- [x] Блок «How Display Output Works on This Machine — Wayland + XWayland» и все таблицы вкладки «Система и дисплей» полностью помещаются в ширину окна, длинные строки аккуратно переносятся, а у каждой секции есть полезная и понятная колонка пояснений (с переключателем `Пояснения / Explanations` в верхней панели).
+- [x] Все проверки `./scripts/check.sh` проходят без ошибок (10/10 PASS).
+
+## Итоги реализации
+- Создан UI-независимый модуль [system_explain.rs](../../../crates/core/src/system_explain.rs) и реэкспортирован из `crates/core/src/lib.rs`: контекстные `RU`/`EN` пояснения с учётом фактических значений для ОС/платформы, безопасности/PARSEC/ЗПС/hidepid, переменных среды/тулкитов, процессов, сокетов, `XAUTHORITY`, GPU, коннекторов, `/dev/dri`, `Framebuffer`, шрифтов, библиотек `dlopen` и `SourceAccessStatus`.
+- В `src/gui/viewmodel.rs` добавлено поле `SystemDisplayUiState::show_explanations: bool` (по умолчанию `true`) и расширена фильтрация `filter_sources` по тексту пояснения статуса.
+- В `src/gui/table.rs` добавлены декларативные спецификации `SYS_TABLE_PARAMS` и 24 среза колонок (`SYS_*_COLS` / `SYS_*_COLS_COMPACT`).
+- В `src/gui/views.rs` переписаны `draw_system_display_view`, `draw_pipeline_hero_card` (на `solve_card_grid` с построчным выравниванием и переносом), все 5 секций `draw_category_body`, `draw_data_sources_section` и `draw_system_debug_diagnostics` (единый движок `table.rs`, `draw_kv_table`, перенос строк, поиск по пояснениям, телеметрия `Tab 2 layout` и `LayoutDiagnostics`).

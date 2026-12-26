@@ -31,6 +31,7 @@ pub mod model;
 pub mod procfs;
 pub mod server_health;
 pub mod session;
+pub mod system_explain;
 pub mod system_info;
 pub mod time;
 pub mod visual;
@@ -97,6 +98,12 @@ pub use server_health::{
 pub use session::{
     AppListSortKey, AppListState, SessionController, SessionMode, TickSchedule, WatchState,
     WatchTickOutcome, DEFAULT_WATCH_INTERVAL,
+};
+pub use system_explain::{
+    explain_auth_candidate, explain_connector, explain_display_env, explain_display_process,
+    explain_display_socket, explain_dri_node, explain_font_item, explain_framebuffer,
+    explain_gpu_adapter, explain_gui_library, explain_os_field, explain_security_field,
+    explain_source_status,
 };
 pub use system_info::{
     redact_sensitive_cmdline, AuthFileCandidate, DataSourceKind, DataSourceRecord,
