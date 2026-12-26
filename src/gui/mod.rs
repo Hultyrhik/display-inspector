@@ -21,6 +21,7 @@ pub mod visual_vm;
 pub mod worker;
 
 use std::process::ExitCode;
+use std::time::Instant;
 
 use display_inspector_core::{app_version, DebugLogBuffer, Language, SessionMode};
 use egui::{CornerRadius, Frame, Key, Stroke};
@@ -194,10 +195,11 @@ impl GuiApp {
         for event in self.worker.drain_events() {
             match event {
                 WorkerEvent::Status { busy } => {
-                    self.vm.worker_busy = busy;
+                    self.vm.set_worker_busy(busy, Instant::now());
                 }
                 WorkerEvent::ListRefreshed { generation } => {
                     self.vm.last_history_generation = generation;
+                    self.vm.app_list_last_refresh_at = Some(Instant::now());
                     self.vm.last_error = None;
                 }
                 WorkerEvent::WatchUpdated {
@@ -378,10 +380,39 @@ impl GuiApp {
 impl eframe::App for GuiApp {
     fn update(&mut self, ctx: &egui::Context, _frame: &mut eframe::Frame) {
         self.drain_worker_events();
+        let now = Instant::now();
+        self.vm.check_worker_polling_timeout(now);
         self.vm.prune_expired_toast();
+
+        if self.vm.worker_busy && !self.vm.show_polling_indicator(now) {
+            if let Some(started) = self.vm.worker_busy_since {
+                let remaining = viewmodel::POLLING_INDICATOR_DEBOUNCE
+                    .saturating_sub(now.saturating_duration_since(started));
+                ctx.request_repaint_after(remaining);
+            }
+        }
 
         let mut actions = ViewActions::default();
         self.handle_shortcuts(ctx, &mut actions);
+
+        // Optional auto-refresh on the Applications tab (AppList mode only).
+        if self.vm.active_tab == TopTab::Applications && !self.vm.worker_busy {
+            let in_app_list = self
+                .worker
+                .shared()
+                .lock()
+                .is_ok_and(|g| matches!(g.mode, SessionMode::AppList));
+            if in_app_list {
+                if let Some(remaining) = self.vm.app_list_auto_refresh_due(now) {
+                    if remaining.is_zero() {
+                        self.vm.app_list_last_refresh_at = Some(now);
+                        actions.commands.push(WorkerCommand::RefreshList);
+                    } else {
+                        ctx.request_repaint_after(remaining);
+                    }
+                }
+            }
+        }
 
         if self.vm.theme != self.last_theme {
             apply_theme(ctx, self.vm.theme);
@@ -537,6 +568,9 @@ impl eframe::App for GuiApp {
         }
 
         for cmd in actions.commands {
+            if matches!(cmd, WorkerCommand::RefreshList) {
+                self.vm.app_list_last_refresh_at = Some(Instant::now());
+            }
             let _ = self.worker.send(cmd);
         }
     }

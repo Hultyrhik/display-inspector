@@ -19,21 +19,23 @@ use egui::{Color32, CornerRadius, Frame, Rect, RichText, ScrollArea, Stroke, Ui}
 use super::fonts::format_zoom_percent;
 use super::plot::{draw_multi_series_plot, PlotCache};
 use super::table::{
-    draw_split_bar, draw_table_header, draw_table_row, draw_table_row_fixed_height, rects_overlap,
-    solve_card_grid, solve_column_widths, ColumnSpec, RowStyle, SplitBarMode, APP_LIST_COLUMNS,
-    APP_LIST_TABLE_PARAMS, BREAKDOWN_COLUMNS, BREAKDOWN_TABLE_PARAMS, HISTORY_COLUMNS,
-    HISTORY_TABLE_PARAMS, SCROLLBAR_RESERVE_PT, SYS_AUTH_COLS, SYS_AUTH_COLS_COMPACT,
-    SYS_CONNECTOR_COLS, SYS_CONNECTOR_COLS_COMPACT, SYS_DRI_COLS, SYS_DRI_COLS_COMPACT,
-    SYS_FB_COLS, SYS_FB_COLS_COMPACT, SYS_FONT_COLS, SYS_FONT_COLS_COMPACT, SYS_GPU_COLS,
-    SYS_GPU_COLS_COMPACT, SYS_KV_COLS, SYS_KV_COLS_COMPACT, SYS_LIB_COLS, SYS_LIB_COLS_COMPACT,
-    SYS_PROC_COLS, SYS_PROC_COLS_COMPACT, SYS_SLOW_COLS, SYS_SLOW_COLS_COMPACT, SYS_SOCKET_COLS,
-    SYS_SOCKET_COLS_COMPACT, SYS_SOURCE_COLS, SYS_SOURCE_COLS_COMPACT, SYS_TABLE_PARAMS,
+    draw_split_bar, draw_table_header, draw_table_row, draw_table_row_fixed_height,
+    isolate_inner_scroll_wheel, rects_overlap, solve_card_grid, solve_column_widths, ColumnSpec,
+    RowStyle, SplitBarMode, APP_LIST_COLUMNS, APP_LIST_TABLE_PARAMS, BREAKDOWN_COLUMNS,
+    BREAKDOWN_TABLE_PARAMS, HISTORY_COLUMNS, HISTORY_TABLE_PARAMS, SCROLLBAR_RESERVE_PT,
+    SYS_AUTH_COLS, SYS_AUTH_COLS_COMPACT, SYS_CONNECTOR_COLS, SYS_CONNECTOR_COLS_COMPACT,
+    SYS_DRI_COLS, SYS_DRI_COLS_COMPACT, SYS_FB_COLS, SYS_FB_COLS_COMPACT, SYS_FONT_COLS,
+    SYS_FONT_COLS_COMPACT, SYS_GPU_COLS, SYS_GPU_COLS_COMPACT, SYS_KV_COLS, SYS_KV_COLS_COMPACT,
+    SYS_LIB_COLS, SYS_LIB_COLS_COMPACT, SYS_PROC_COLS, SYS_PROC_COLS_COMPACT, SYS_SLOW_COLS,
+    SYS_SLOW_COLS_COMPACT, SYS_SOCKET_COLS, SYS_SOCKET_COLS_COMPACT, SYS_SOURCE_COLS,
+    SYS_SOURCE_COLS_COMPACT, SYS_TABLE_PARAMS,
 };
 use super::theme::{Palette, ThemeMode};
 use super::viewmodel::{
     format_uptime_compact, history_display_row_count, history_placeholder_count,
     history_viewport_height, AppWatchSubTab, ChartSeriesKey, GuiViewModel, LayoutDiagnostics,
-    SourceStatusFilter, SystemDisplayUiState, TopTab, MIN_VISIBLE_HISTORY_ROWS,
+    SourceStatusFilter, SystemDisplayUiState, TopTab, APP_LIST_REFRESH_INTERVALS_SECS,
+    MIN_VISIBLE_HISTORY_ROWS,
 };
 use super::worker::{SharedGuiState, WorkerCommand};
 
@@ -133,7 +135,7 @@ pub fn draw_top_tab_bar(
     let active_tab = vm.active_tab;
     let theme = vm.theme;
     let zoom_factor = vm.zoom_factor;
-    let worker_busy = vm.worker_busy;
+    let worker_busy = vm.show_polling_indicator(std::time::Instant::now());
     let show_debug_drawer = vm.show_debug_drawer;
     let active_label = vm.active_display_spec.as_deref().unwrap_or(":0").to_owned();
     let active_badge = vm.resolve_display_badge(&active_label, state.last_server_info.as_ref());
@@ -175,13 +177,26 @@ pub fn draw_top_tab_bar(
         },
         |ui| {
             // Natural left-to-right order: [Polling…] [Theme] [Display] [-] [100%] [+] [Debug Info].
+            // Reserve a fixed slot width so showing/hiding the indicator never shifts header buttons.
+            let polling_slot_w = match lang {
+                Language::Ru => 78.0_f32,
+                Language::En => 84.0_f32,
+            };
+            let (slot_rect, _) =
+                ui.allocate_exact_size(egui::vec2(polling_slot_w, 20.0), egui::Sense::hover());
             if worker_busy {
                 let busy_lbl = match lang {
                     Language::Ru => "● Опрос…",
                     Language::En => "● Polling…",
                 };
-                let busy_resp = ui.colored_label(pal.accent, busy_lbl);
-                right_items.push(("status_polling", busy_resp.rect));
+                ui.painter().text(
+                    slot_rect.right_center(),
+                    egui::Align2::RIGHT_CENTER,
+                    busy_lbl,
+                    egui::FontId::proportional(13.0),
+                    pal.accent,
+                );
+                right_items.push(("status_polling", slot_rect));
             }
 
             let (theme_lbl, theme_tip) = match (lang, theme) {
@@ -508,15 +523,54 @@ pub fn draw_app_list_view(
             Language::Ru => "Обновить (F5)",
             Language::En => "Refresh (F5)",
         };
+        let show_busy = vm.show_polling_indicator(std::time::Instant::now());
         if ui
             .add_enabled(
-                !vm.worker_busy,
+                !show_busy,
                 egui::Button::new(RichText::new(refresh_text).strong()),
             )
             .clicked()
         {
             actions.commands.push(WorkerCommand::RefreshList);
         }
+
+        let auto_lbl = match vm.lang {
+            Language::Ru => "Авто",
+            Language::En => "Auto",
+        };
+        let auto_tip = match vm.lang {
+            Language::Ru => "Автоматически обновлять список приложений с выбранным интервалом",
+            Language::En => "Automatically refresh the application list at the selected interval",
+        };
+        if ui
+            .checkbox(&mut vm.app_list_auto_refresh, auto_lbl)
+            .on_hover_text(auto_tip)
+            .changed()
+            && vm.app_list_auto_refresh
+        {
+            vm.app_list_last_refresh_at = None;
+        }
+        let interval_tip = match vm.lang {
+            Language::Ru => "Интервал автообновления списка приложений",
+            Language::En => "Auto-refresh interval for the application list",
+        };
+        ui.add_enabled_ui(vm.app_list_auto_refresh, |ui| {
+            egui::ComboBox::from_id_salt("app_list_refresh_interval")
+                .selected_text(format!("{}s", vm.app_list_refresh_interval_secs))
+                .width(56.0)
+                .show_ui(ui, |ui| {
+                    for &secs in APP_LIST_REFRESH_INTERVALS_SECS {
+                        let selected = vm.app_list_refresh_interval_secs == secs;
+                        if ui
+                            .selectable_label(selected, format!("{secs}s"))
+                            .on_hover_text(interval_tip)
+                            .clicked()
+                        {
+                            vm.app_list_refresh_interval_secs = secs;
+                        }
+                    }
+                });
+        });
 
         ui.label(
             RichText::new(ts_text)
@@ -631,6 +685,14 @@ pub fn draw_app_list_view(
         draw_error_banner(ui, err, vm.lang, vm.show_debug_drawer, pal);
     } else {
         ui.label(RichText::new(t(vm.lang, TextKey::ManualRefreshHint)).color(pal.text_muted));
+    }
+
+    // Surface polling / display-switch errors even when a previous snapshot is still visible.
+    if state.list_snapshot.is_some() {
+        if let Some(err) = vm.last_error.clone() {
+            ui.add_space(4.0);
+            draw_error_banner(ui, &err, vm.lang, vm.show_debug_drawer, pal);
+        }
     }
 
     ui.add_space(6.0);
@@ -1915,87 +1977,102 @@ fn draw_watch_breakdown_block(
                 },
             );
 
-            ScrollArea::vertical()
-                .id_salt("breakdown_scroll")
-                .max_height(360.0)
-                .auto_shrink([false, true])
-                .show(ui, |ui| {
-                    for (row_idx, entry) in record.resources.iter().enumerate() {
-                        let key = ChartSeriesKey::Resource(entry.type_id);
-                        let mut plotted = vm.enabled_series.contains(&key);
-                        let label = state.history.registry().label(entry.type_id);
-                        let delta_1s = GuiViewModel::compute_delta_for_record(
-                            &state.history,
-                            record_idx,
-                            entry.type_id,
-                        );
-                        let delta_sess = GuiViewModel::compute_session_delta_for_record(
-                            &state.history,
-                            record_idx,
-                            entry.type_id,
-                        );
-                        let pct = (f64::from(entry.count) / total_obj_denom) * 100.0;
-                        let bytes_str = entry
-                            .bytes_opt()
-                            .map_or_else(|| "n/a".to_owned(), format_bytes_compact);
-                        let zebra = if row_idx % 2 == 0 {
-                            Color32::TRANSPARENT
-                        } else {
-                            pal.bg_card_alt.gamma_multiply(0.45)
-                        };
-                        let row_style = RowStyle::flat(zebra, 2);
+            let render_breakdown_rows = |ui: &mut Ui, vm: &mut GuiViewModel| {
+                for (row_idx, entry) in record.resources.iter().enumerate() {
+                    let key = ChartSeriesKey::Resource(entry.type_id);
+                    let mut plotted = vm.enabled_series.contains(&key);
+                    let label = state.history.registry().label(entry.type_id);
+                    let delta_1s = GuiViewModel::compute_delta_for_record(
+                        &state.history,
+                        record_idx,
+                        entry.type_id,
+                    );
+                    let delta_sess = GuiViewModel::compute_session_delta_for_record(
+                        &state.history,
+                        record_idx,
+                        entry.type_id,
+                    );
+                    let pct = (f64::from(entry.count) / total_obj_denom) * 100.0;
+                    let bytes_str = entry
+                        .bytes_opt()
+                        .map_or_else(|| "n/a".to_owned(), format_bytes_compact);
+                    let zebra = if row_idx % 2 == 0 {
+                        Color32::TRANSPARENT
+                    } else {
+                        pal.bg_card_alt.gamma_multiply(0.45)
+                    };
+                    let row_style = RowStyle::flat(zebra, 2);
 
-                        draw_table_row(
-                            ui,
-                            bd_avail_w,
-                            &bd_widths,
-                            BREAKDOWN_COLUMNS,
-                            BREAKDOWN_TABLE_PARAMS,
-                            row_style,
-                            |ui, col_idx, _spec| match col_idx {
-                                0 => {
-                                    if ui.add(egui::Checkbox::without_text(&mut plotted)).changed()
-                                    {
-                                        vm.toggle_series(key);
-                                    }
+                    draw_table_row(
+                        ui,
+                        bd_avail_w,
+                        &bd_widths,
+                        BREAKDOWN_COLUMNS,
+                        BREAKDOWN_TABLE_PARAMS,
+                        row_style,
+                        |ui, col_idx, _spec| match col_idx {
+                            0 => {
+                                if ui.add(egui::Checkbox::without_text(&mut plotted)).changed() {
+                                    vm.toggle_series(key);
                                 }
-                                1 => {
-                                    ui.add(egui::Label::new(label).wrap());
-                                }
-                                2 => {
-                                    ui.label(
-                                        RichText::new(entry.count.to_string()).monospace().small(),
-                                    );
-                                }
-                                3 => {
-                                    ui.label(RichText::new(&bytes_str).monospace().small());
-                                }
-                                4 => {
-                                    ui.label(
-                                        RichText::new(format!("{delta_1s:+}"))
-                                            .monospace()
-                                            .small()
-                                            .color(delta_color(delta_1s, pal)),
-                                    );
-                                }
-                                5 => {
-                                    ui.label(
-                                        RichText::new(format!("{delta_sess:+}"))
-                                            .monospace()
-                                            .small()
-                                            .color(delta_color(delta_sess, pal)),
-                                    );
-                                }
-                                6 => {
-                                    ui.label(
-                                        RichText::new(format!("{pct:.1}%")).monospace().small(),
-                                    );
-                                }
-                                _ => {}
-                            },
-                        );
-                    }
-                });
+                            }
+                            1 => {
+                                let hover_info = resource_type_hover_info(label, vm.lang);
+                                ui.add(egui::Label::new(label).wrap())
+                                    .on_hover_text(hover_info);
+                            }
+                            2 => {
+                                ui.label(
+                                    RichText::new(entry.count.to_string()).monospace().small(),
+                                );
+                            }
+                            3 => {
+                                ui.label(RichText::new(&bytes_str).monospace().small());
+                            }
+                            4 => {
+                                ui.label(
+                                    RichText::new(format!("{delta_1s:+}"))
+                                        .monospace()
+                                        .small()
+                                        .color(delta_color(delta_1s, pal)),
+                                );
+                            }
+                            5 => {
+                                ui.label(
+                                    RichText::new(format!("{delta_sess:+}"))
+                                        .monospace()
+                                        .small()
+                                        .color(delta_color(delta_sess, pal)),
+                                );
+                            }
+                            6 => {
+                                ui.label(RichText::new(format!("{pct:.1}%")).monospace().small());
+                            }
+                            _ => {}
+                        },
+                    );
+                }
+            };
+
+            // Avoid nested scrollbars completely whenever resource rows fit within the
+            // right-hand History panel's 20-row visible budget.
+            if record.resources.len() <= MIN_VISIBLE_HISTORY_ROWS {
+                render_breakdown_rows(ui, vm);
+            } else {
+                let bd_max_h = history_viewport_height(21.0);
+                let bd_scroll_out = ScrollArea::vertical()
+                    .id_salt("breakdown_scroll")
+                    .max_height(bd_max_h)
+                    .auto_shrink([false, true])
+                    .show(ui, |ui| {
+                        render_breakdown_rows(ui, vm);
+                    });
+                isolate_inner_scroll_wheel(
+                    ui,
+                    bd_scroll_out.inner_rect,
+                    bd_scroll_out.content_size.y,
+                );
+            }
         });
 }
 
@@ -2293,7 +2370,8 @@ fn draw_watch_history_block(
                 vm.history_scroll_to_top_requested = false;
             }
 
-            hist_scroll.show_rows(ui, hist_row_height, display_rows, |ui, range| {
+            let hist_scroll_out =
+                hist_scroll.show_rows(ui, hist_row_height, display_rows, |ui, range| {
                 for vis_idx in range {
                     if vis_idx >= visible_len {
                         let bg = if vis_idx % 2 == 0 {
@@ -2469,9 +2547,295 @@ fn draw_watch_history_block(
                     }
                 }
             });
+            isolate_inner_scroll_wheel(
+                ui,
+                hist_scroll_out.inner_rect,
+                hist_scroll_out.content_size.y,
+            );
         });
 
     history_card_resp.response
+}
+
+/// Returns bilingual on-hover documentation for an X11/XRes resource type name.
+fn resource_type_hover_info(name: &str, lang: Language) -> String {
+    let key = name.trim().to_ascii_uppercase();
+    match (lang, key.as_str()) {
+        (Language::En, "WINDOW") => concat!(
+            "Window — X11 rectangular drawing/event surface on screen (top-level or child widget).\n",
+            "Created by: CreateWindow (XCreateWindow / XCreateSimpleWindow / xcb_create_window)\n",
+            "Cleared by: DestroyWindow / DestroySubwindows (auto-freed on disconnect unless retained)\n",
+            "Tip: Growing count usually means unclosed child widgets, menus, or helper windows."
+        )
+        .to_owned(),
+        (Language::Ru, "WINDOW") => concat!(
+            "Window (Окно) — прямоугольная поверхность отрисовки и событий в X11 (верхнего уровня или дочерняя).\n",
+            "Создаётся: CreateWindow (XCreateWindow / XCreateSimpleWindow / xcb_create_window)\n",
+            "Освобождается: DestroyWindow / DestroySubwindows (освобождается при отключении клиента)\n",
+            "Совет: рост обычно означает незакрытые дочерние окна, меню или виджеты."
+        )
+        .to_owned(),
+        (Language::En, "PIXMAP") => concat!(
+            "Pixmap — off-screen server-side image buffer (icons, backing stores, double buffers, textures).\n",
+            "Created by: CreatePixmap (XCreatePixmap / xcb_create_pixmap / Render/Composite helpers)\n",
+            "Cleared by: FreePixmap (XFreePixmap / xcb_free_pixmap)\n",
+            "Tip: One of the heaviest memory leak sources; large width×height×depth buffers stay in RAM/VRAM."
+        )
+        .to_owned(),
+        (Language::Ru, "PIXMAP") => concat!(
+            "Pixmap — внеэкранный буфер изображения на стороне X-сервера (иконки, буферы, текстуры).\n",
+            "Создаётся: CreatePixmap (XCreatePixmap / xcb_create_pixmap)\n",
+            "Освобождается: FreePixmap (XFreePixmap / xcb_free_pixmap)\n",
+            "Совет: один из самых тяжёлых видов утечек — крупные буферы занимают много RAM/VRAM."
+        )
+        .to_owned(),
+        (Language::En, "GC") => concat!(
+            "GC (Graphics Context) — server-side drawing state (colors, line width, clip mask, stipple, font).\n",
+            "Created by: CreateGC (XCreateGC / xcb_create_gc)\n",
+            "Cleared by: FreeGC (XFreeGC / xcb_free_gc)\n",
+            "Tip: Most toolkits reuse a few GCs; monotonic growth signals a missing FreeGC in draw paths."
+        )
+        .to_owned(),
+        (Language::Ru, "GC") => concat!(
+            "GC (Графический контекст) — состояние отрисовки на сервере (цвета, линии, маски отсечения, шрифт).\n",
+            "Создаётся: CreateGC (XCreateGC / xcb_create_gc)\n",
+            "Освобождается: FreeGC (XFreeGC / xcb_free_gc)\n",
+            "Совет: обычно переиспользуется; постоянный рост означает пропущенный FreeGC при отрисовке."
+        )
+        .to_owned(),
+        (Language::En, "FONT") => concat!(
+            "Font — core X11 server-side bitmap font handle (legacy XLFD fonts).\n",
+            "Created by: OpenFont (XLoadFont / XLoadQueryFont / xcb_open_font)\n",
+            "Cleared by: CloseFont (XUnloadFont / XFreeFont / xcb_close_font)\n",
+            "Tip: Modern apps mostly use client-side FreeType/Fontconfig + XRender GlyphSets instead."
+        )
+        .to_owned(),
+        (Language::Ru, "FONT") => concat!(
+            "Font — классический растровый шрифт на стороне X-сервера (XLFD).\n",
+            "Создаётся: OpenFont (XLoadFont / XLoadQueryFont / xcb_open_font)\n",
+            "Освобождается: CloseFont (XUnloadFont / XFreeFont / xcb_close_font)\n",
+            "Совет: современные приложения чаще используют FreeType/Fontconfig + XRender GlyphSet."
+        )
+        .to_owned(),
+        (Language::En, "CURSOR") => concat!(
+            "Cursor — mouse pointer shape/animation resource bound to windows.\n",
+            "Created by: CreateCursor / CreateGlyphCursor / XRender CreateCursor / CreateAnimCursor\n",
+            "Cleared by: FreeCursor (XFreeCursor / xcb_free_cursor)\n",
+            "Tip: Very common leak in UI loops that recreate themed/animated cursors without freeing old ones."
+        )
+        .to_owned(),
+        (Language::Ru, "CURSOR") => concat!(
+            "Cursor — ресурс указателя мыши (форма/анимация), привязываемый к окнам.\n",
+            "Создаётся: CreateCursor / CreateGlyphCursor / XRender CreateCursor / CreateAnimCursor\n",
+            "Освобождается: FreeCursor (XFreeCursor / xcb_free_cursor)\n",
+            "Совет: частая утечка при повторном создании курсоров без вызова FreeCursor."
+        )
+        .to_owned(),
+        (Language::En, "COLORMAP") => concat!(
+            "Colormap — color lookup table mapping pixel values to RGB colors.\n",
+            "Created by: CreateColormap (XCreateColormap / xcb_create_colormap)\n",
+            "Cleared by: FreeColormap (XFreeColormap / xcb_free_colormap)\n",
+            "Tip: Usually 1–2 per app on TrueColor visuals; growth indicates leaking visual/GLX setups."
+        )
+        .to_owned(),
+        (Language::Ru, "COLORMAP") => concat!(
+            "Colormap — таблица соответствия значений пикселей цветам RGB.\n",
+            "Создаётся: CreateColormap (XCreateColormap / xcb_create_colormap)\n",
+            "Освобождается: FreeColormap (XFreeColormap / xcb_free_colormap)\n",
+            "Совет: в TrueColor обычно 1–2 на приложение; рост указывает на утечку при создании visual/GLX."
+        )
+        .to_owned(),
+        (Language::En, "PICTURE") => concat!(
+            "Picture — XRender compositing object wrapping a Window or Pixmap with alpha/filter/transform.\n",
+            "Created by: Render CreatePicture (XRenderCreatePicture / xcb_render_create_picture)\n",
+            "Cleared by: Render FreePicture (XRenderFreePicture / xcb_render_free_picture)\n",
+            "Tip: Heavily used by Cairo/GTK/Qt/compositors; leaking Pictures often traps backing Pixmaps too."
+        )
+        .to_owned(),
+        (Language::Ru, "PICTURE") => concat!(
+            "Picture — объект композитинга XRender поверх Window или Pixmap (альфа-канал, фильтры, трансформации).\n",
+            "Создаётся: Render CreatePicture (XRenderCreatePicture / xcb_render_create_picture)\n",
+            "Освобождается: Render FreePicture (XRenderFreePicture / xcb_render_free_picture)\n",
+            "Совет: активно используется Cairo/GTK/Qt/композиторами; утечка может удерживать связанные Pixmap."
+        )
+        .to_owned(),
+        (Language::En, "GLYPHSET") => concat!(
+            "GlyphSet — XRender cache of rasterized font glyphs stored on the server.\n",
+            "Created by: Render CreateGlyphSet (XRenderCreateGlyphSet / xcb_render_create_glyph_set)\n",
+            "Cleared by: Render FreeGlyphSet (XRenderFreeGlyphSet / xcb_render_free_glyph_set)\n",
+            "Tip: Used for anti-aliased text; growth means font caches are created repeatedly without reuse."
+        )
+        .to_owned(),
+        (Language::Ru, "GLYPHSET") => concat!(
+            "GlyphSet — серверный кэш растеризованных глифов шрифта в XRender.\n",
+            "Создаётся: Render CreateGlyphSet (XRenderCreateGlyphSet / xcb_render_create_glyph_set)\n",
+            "Освобождается: Render FreeGlyphSet (XRenderFreeGlyphSet / xcb_render_free_glyph_set)\n",
+            "Совет: используется для сглаженного текста; рост означает дублирование кэшей шрифтов."
+        )
+        .to_owned(),
+        (Language::En, "PICTFORMAT") => concat!(
+            "PictFormat — XRender pixel format descriptor (channel masks, depth, alpha).\n",
+            "Created by: server-defined (queried via Render QueryPictFormats)\n",
+            "Cleared by: static server metadata (not directly freed by clients)\n",
+            "Tip: Usually small and constant."
+        )
+        .to_owned(),
+        (Language::Ru, "PICTFORMAT") => concat!(
+            "PictFormat — дескриптор формата пикселей XRender (маски каналов, глубина, альфа).\n",
+            "Создаётся: на стороне сервера (запрашивается через Render QueryPictFormats)\n",
+            "Освобождается: статический ресурс сервера (клиентом напрямую не удаляется)\n",
+            "Совет: обычно постоянное малое число."
+        )
+        .to_owned(),
+        (Language::En, "SHMSEG") => concat!(
+            "ShmSeg — MIT-SHM shared memory segment shared between the app and X server for fast image uploads.\n",
+            "Created by: Shm Attach / Shm AttachFd (XShmAttach / xcb_shm_attach)\n",
+            "Cleared by: Shm Detach (XShmDetach / xcb_shm_detach) plus shmctl(IPC_RMID)/close()\n",
+            "Tip: Forgetting Shm Detach keeps SysV/FD shared memory pinned in server memory."
+        )
+        .to_owned(),
+        (Language::Ru, "SHMSEG") => concat!(
+            "ShmSeg — сегмент общей памяти MIT-SHM для быстрой передачи изображений между приложением и X-сервером.\n",
+            "Создаётся: Shm Attach / Shm AttachFd (XShmAttach / xcb_shm_attach)\n",
+            "Освобождается: Shm Detach (XShmDetach / xcb_shm_detach) + shmctl(IPC_RMID)/close()\n",
+            "Совет: утечка удерживает общую память в сервере."
+        )
+        .to_owned(),
+        (Language::En, "DAMAGE") => concat!(
+            "Damage — DAMAGE extension tracker notifying when regions of a drawable are redrawn.\n",
+            "Created by: Damage Create (XDamageCreate / xcb_damage_create)\n",
+            "Cleared by: Damage Destroy (XDamageDestroy / xcb_damage_destroy)\n",
+            "Tip: Used by compositors, screen recorders, and remote desktop tools."
+        )
+        .to_owned(),
+        (Language::Ru, "DAMAGE") => concat!(
+            "Damage — объект расширения DAMAGE для отслеживания изменённых областей окна/Pixmap.\n",
+            "Создаётся: Damage Create (XDamageCreate / xcb_damage_create)\n",
+            "Освобождается: Damage Destroy (XDamageDestroy / xcb_damage_destroy)\n",
+            "Совет: используется композиторами, записью экрана и VNC/RDP."
+        )
+        .to_owned(),
+        (Language::En, "FENCE") => concat!(
+            "Fence — XSync GPU/CPU synchronization fence object.\n",
+            "Created by: Sync CreateFence (xcb_sync_create_fence)\n",
+            "Cleared by: Sync DestroyFence (xcb_sync_destroy_fence)\n",
+            "Tip: Common with DRI3/Present/Vulkan/OpenGL frame synchronization."
+        )
+        .to_owned(),
+        (Language::Ru, "FENCE") => concat!(
+            "Fence — объект синхронизации GPU/CPU расширения XSync.\n",
+            "Создаётся: Sync CreateFence (xcb_sync_create_fence)\n",
+            "Освобождается: Sync DestroyFence (xcb_sync_destroy_fence)\n",
+            "Совет: используется в DRI3/Present/Vulkan/OpenGL для синхронизации кадров."
+        )
+        .to_owned(),
+        (Language::En, "SYNCCOUNTER" | "COUNTER") => concat!(
+            "SyncCounter — XSync monotonic counter used for frame pacing and compositor sync.\n",
+            "Created by: Sync CreateCounter (XSyncCreateCounter / xcb_sync_create_counter)\n",
+            "Cleared by: Sync DestroyCounter (XSyncDestroyCounter / xcb_sync_destroy_counter)\n",
+            "Tip: Typically 1–2 per top-level window (_NET_WM_SYNC_REQUEST_COUNTER)."
+        )
+        .to_owned(),
+        (Language::Ru, "SYNCCOUNTER" | "COUNTER") => concat!(
+            "SyncCounter — счётчик расширения XSync для синхронизации отрисовки с композитором.\n",
+            "Создаётся: Sync CreateCounter (XSyncCreateCounter / xcb_sync_create_counter)\n",
+            "Освобождается: Sync DestroyCounter (XSyncDestroyCounter / xcb_sync_destroy_counter)\n",
+            "Совет: обычно 1–2 на окно верхнего уровня (_NET_WM_SYNC_REQUEST_COUNTER)."
+        )
+        .to_owned(),
+        (Language::En, "ALARM") => concat!(
+            "Alarm — XSync alarm triggered when a SyncCounter reaches a threshold.\n",
+            "Created by: Sync CreateAlarm (XSyncCreateAlarm / xcb_sync_create_alarm)\n",
+            "Cleared by: Sync DestroyAlarm (XSyncDestroyAlarm / xcb_sync_destroy_alarm)\n",
+            "Tip: Used by window managers and frame schedulers."
+        )
+        .to_owned(),
+        (Language::Ru, "ALARM") => concat!(
+            "Alarm — триггер расширения XSync, срабатывающий при достижении значения SyncCounter.\n",
+            "Создаётся: Sync CreateAlarm (XSyncCreateAlarm / xcb_sync_create_alarm)\n",
+            "Освобождается: Sync DestroyAlarm (XSyncDestroyAlarm / xcb_sync_destroy_alarm)\n",
+            "Совет: используется оконными менеджерами и планировщиками кадров."
+        )
+        .to_owned(),
+        (Language::En, "PASSIVEGRAB") => concat!(
+            "PassiveGrab — registered global/window key or button grab waiting for an input event.\n",
+            "Created by: GrabKey / GrabButton / XInput2 XIGrabKeycode/Button\n",
+            "Cleared by: UngrabKey / UngrabButton / XIUngrab*\n",
+            "Tip: Unreleased grabs can block shortcuts or accumulate on window recreation."
+        )
+        .to_owned(),
+        (Language::Ru, "PASSIVEGRAB") => concat!(
+            "PassiveGrab — зарегистрированный перехват клавиш или кнопок мыши на окне.\n",
+            "Создаётся: GrabKey / GrabButton / XInput2 XIGrabKeycode/Button\n",
+            "Освобождается: UngrabKey / UngrabButton / XIUngrab*\n",
+            "Совет: незакрытые перехваты могут блокировать горячие клавиши и копиться."
+        )
+        .to_owned(),
+        (Language::En, "REGION") => concat!(
+            "Region — XFixes server-side clipping/shape region composed of rectangles.\n",
+            "Created by: XFixes CreateRegion (XFixesCreateRegion / xcb_xfixes_create_region)\n",
+            "Cleared by: XFixes DestroyRegion (XFixesDestroyRegion / xcb_xfixes_destroy_region)\n",
+            "Tip: Used heavily by compositors and UI toolkits for dirty/input regions."
+        )
+        .to_owned(),
+        (Language::Ru, "REGION") => concat!(
+            "Region — серверная область расширения XFixes из набора прямоугольников.\n",
+            "Создаётся: XFixes CreateRegion (XFixesCreateRegion / xcb_xfixes_create_region)\n",
+            "Освобождается: XFixes DestroyRegion (XFixesDestroyRegion / xcb_xfixes_destroy_region)\n",
+            "Совет: используется композиторами и UI-тулкитами для областей ввода и перерисовки."
+        )
+        .to_owned(),
+        (Language::En, "DRAWABLE") => concat!(
+            "Drawable — base X11 target type representing either a Window or a Pixmap.\n",
+            "Created by: CreateWindow / CreatePixmap\n",
+            "Cleared by: DestroyWindow / FreePixmap\n",
+            "Tip: Generic container tracked by XRes when exact subtype is grouped."
+        )
+        .to_owned(),
+        (Language::Ru, "DRAWABLE") => concat!(
+            "Drawable — базовый тип поверхности отрисовки X11 (Window или Pixmap).\n",
+            "Создаётся: CreateWindow / CreatePixmap\n",
+            "Освобождается: DestroyWindow / FreePixmap\n",
+            "Совет: обобщённая категория XRes."
+        )
+        .to_owned(),
+        (Language::En, "CLIENT") => concat!(
+            "Client — internal XFixes/XRes client reference entry inside the server.\n",
+            "Created by: X11 client connection\n",
+            "Cleared by: client disconnect (unless kept alive via RetainPermanent / KillClient)\n",
+            "Tip: Persisting after process exit signals a retained/orphaned connection."
+        )
+        .to_owned(),
+        (Language::Ru, "CLIENT") => concat!(
+            "Client — внутренняя запись клиента X11 на сервере.\n",
+            "Создаётся: при подключении клиента к X-серверу\n",
+            "Освобождается: при закрытии соединения (если не удержан RetainPermanent)\n",
+            "Совет: сохранение после выхода процесса означает «осиротевшее» соединение."
+        )
+        .to_owned(),
+        (Language::En, _) if key.starts_with("GLX") => format!(
+            "{name} — GLX/OpenGL server-side object (context, window, pixmap, or pbuffer).\n\
+             Created by: GLX Create* requests (glXCreateContext / glXCreateWindow / glXCreatePbuffer)\n\
+             Cleared by: GLX Destroy* requests (glXDestroyContext / glXDestroyWindow / glXDestroyPbuffer)\n\
+             Tip: Check GPU/DRM memory alongside this count if it grows."
+        ),
+        (Language::Ru, _) if key.starts_with("GLX") => format!(
+            "{name} — серверный объект GLX/OpenGL (контекст, окно, pixmap или pbuffer).\n\
+             Создаётся: запросы GLX Create* (glXCreateContext / glXCreateWindow / glXCreatePbuffer)\n\
+             Освобождается: запросы GLX Destroy* (glXDestroyContext / glXDestroyWindow / glXDestroyPbuffer)\n\
+             Совет: при росте также проверяйте память GPU/DRM."
+        ),
+        (Language::En, _) => format!(
+            "{name} — X11 extension resource reported dynamically via XRes.\n\
+             Created/cleared by: the corresponding X11 extension protocol requests.\n\
+             Tip: Watch Δ 1s and Δ Sess; sustained growth usually indicates an unfreed handle."
+        ),
+        (Language::Ru, _) => format!(
+            "{name} — ресурс расширения X11, полученный динамически через XRes.\n\
+             Создаётся/освобождается: запросами соответствующего расширения X11.\n\
+             Совет: следите за Δ 1s и Δ Sess; постоянный рост указывает на утечку дескриптора."
+        ),
+    }
 }
 
 /// Renders Tab 2 (`System & Display`) backed by `SystemDisplayProfile` (Task 024/025/039).
@@ -4615,7 +4979,7 @@ pub fn draw_debug_drawer(
                 )
                 .wrap(),
             );
-            ScrollArea::vertical()
+            let dbg_scroll_out = ScrollArea::vertical()
                 .id_salt("debug_drawer_scroll")
                 .max_height(130.0)
                 .show(ui, |ui| {
@@ -4637,6 +5001,11 @@ pub fn draw_debug_drawer(
                         );
                     }
                 });
+            isolate_inner_scroll_wheel(
+                ui,
+                dbg_scroll_out.inner_rect,
+                dbg_scroll_out.content_size.y,
+            );
         });
 }
 

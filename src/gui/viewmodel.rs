@@ -5,7 +5,7 @@
 
 use std::collections::BTreeSet;
 use std::path::PathBuf;
-use std::time::Instant;
+use std::time::{Duration, Instant};
 
 use display_inspector_core::{
     AppListSortKey, BaselineSnapshot, DataSourceRecord, ErrorReport, HistoryBuffer, InfoCategory,
@@ -18,6 +18,19 @@ use super::theme::ThemeMode;
 /// Minimum number of rows simultaneously visible in the `AppWatch` History viewport.
 /// Empty slots render as non-interactive placeholders until at least 20 samples are retained.
 pub const MIN_VISIBLE_HISTORY_ROWS: usize = 20;
+
+/// Supported auto-refresh intervals (in seconds) on the `Applications` tab.
+pub const APP_LIST_REFRESH_INTERVALS_SECS: &[u64] = &[1, 2, 5, 10, 30];
+
+/// Default auto-refresh interval (seconds) when enabled on the `Applications` tab.
+pub const DEFAULT_APP_LIST_REFRESH_INTERVAL_SECS: u64 = 2;
+
+/// Maximum time the UI allows `worker_busy` to stay `true` before showing a polling timeout error.
+pub const WORKER_POLLING_TIMEOUT: Duration = Duration::from_secs(10);
+
+/// Delay before displaying the `● Polling…` indicator and disabling `Refresh (F5)`
+/// so fast auto-refresh ticks do not cause header or button flickering.
+pub const POLLING_INDICATOR_DEBOUNCE: Duration = Duration::from_millis(250);
 
 /// Returns how many rows the `History` virtualized viewport displays (real rows + placeholders).
 #[must_use]
@@ -492,6 +505,10 @@ pub struct GuiViewModel {
     pub last_error: Option<ErrorReport>,
     pub toast: Option<ToastNotification>,
     pub worker_busy: bool,
+    pub worker_busy_since: Option<Instant>,
+    pub app_list_auto_refresh: bool,
+    pub app_list_refresh_interval_secs: u64,
+    pub app_list_last_refresh_at: Option<Instant>,
     pub last_history_generation: u64,
     pub discovered_displays: Vec<display_inspector_core::DiscoveredDisplay>,
     pub active_display_spec: Option<String>,
@@ -537,6 +554,10 @@ impl GuiViewModel {
             last_error: None,
             toast: None,
             worker_busy: false,
+            worker_busy_since: None,
+            app_list_auto_refresh: true,
+            app_list_refresh_interval_secs: DEFAULT_APP_LIST_REFRESH_INTERVAL_SECS,
+            app_list_last_refresh_at: None,
             last_history_generation: 0,
             discovered_displays: display_inspector_core::discover_displays(),
             active_display_spec: std::env::var("DISPLAY").ok().filter(|v| !v.is_empty()),
@@ -546,6 +567,81 @@ impl GuiViewModel {
             baseline_changed_only: false,
             export_format: display_inspector_core::ExportFormat::Txt,
             anonymize_export: false,
+        }
+    }
+
+    /// Updates `worker_busy` and tracks when polling started for UI timeout recovery.
+    pub fn set_worker_busy(&mut self, busy: bool, now: Instant) {
+        if busy {
+            if !self.worker_busy {
+                self.worker_busy_since = Some(now);
+            }
+            self.worker_busy = true;
+        } else {
+            self.worker_busy = false;
+            self.worker_busy_since = None;
+        }
+    }
+
+    /// Returns `true` when `worker_busy` has lasted at least [`POLLING_INDICATOR_DEBOUNCE`].
+    ///
+    /// Used to prevent brief auto-refresh polls from flickering the header status or `Refresh` button.
+    #[must_use]
+    pub fn show_polling_indicator(&self, now: Instant) -> bool {
+        if !self.worker_busy {
+            return false;
+        }
+        self.worker_busy_since.is_some_and(|started| {
+            now.saturating_duration_since(started) >= POLLING_INDICATOR_DEBOUNCE
+        })
+    }
+
+    /// Checks whether `worker_busy` has exceeded [`WORKER_POLLING_TIMEOUT`].
+    ///
+    /// When timed out, resets `worker_busy` so controls (`Refresh`, `Inspect`) are unblocked,
+    /// records a localized `ServerTimeout` report in `last_error`, and sets an error toast.
+    pub fn check_worker_polling_timeout(&mut self, now: Instant) -> bool {
+        let Some(started) = self.worker_busy_since else {
+            return false;
+        };
+        if !self.worker_busy || now.saturating_duration_since(started) < WORKER_POLLING_TIMEOUT {
+            return false;
+        }
+        let target = self
+            .active_display_spec
+            .clone()
+            .unwrap_or_else(|| ":0".to_owned());
+        let timeout_ms = u64::try_from(WORKER_POLLING_TIMEOUT.as_millis()).unwrap_or(10_000);
+        let report = display_inspector_core::InspectorError::ServerTimeout { target, timeout_ms }
+            .to_report(self.lang);
+        let toast_msg = match self.lang {
+            Language::Ru => format!(
+                "Таймаут опроса ({}с). Управление разблокировано.",
+                WORKER_POLLING_TIMEOUT.as_secs()
+            ),
+            Language::En => format!(
+                "Polling timed out after {}s. Controls unlocked.",
+                WORKER_POLLING_TIMEOUT.as_secs()
+            ),
+        };
+        self.worker_busy = false;
+        self.worker_busy_since = None;
+        self.last_error = Some(report);
+        self.set_toast(toast_msg, None, true);
+        true
+    }
+
+    /// Returns the remaining delay until the next `Applications` auto-refresh,
+    /// `Some(Duration::ZERO)` if due immediately, or `None` when auto-refresh is disabled.
+    #[must_use]
+    pub fn app_list_auto_refresh_due(&self, now: Instant) -> Option<Duration> {
+        if !self.app_list_auto_refresh {
+            return None;
+        }
+        let interval = Duration::from_secs(self.app_list_refresh_interval_secs.max(1));
+        match self.app_list_last_refresh_at {
+            None => Some(Duration::ZERO),
+            Some(last) => Some(interval.saturating_sub(now.saturating_duration_since(last))),
         }
     }
 
@@ -1144,5 +1240,72 @@ mod tests {
         assert_eq!(vm.selected_history_index, Some(1));
         vm.pin_history_index(19, 0);
         assert_eq!(vm.selected_history_index, Some(1));
+    }
+
+    #[test]
+    fn worker_polling_timeout_unlocks_controls_and_records_error() {
+        let mut vm = GuiViewModel::new(Language::En, false);
+        vm.active_display_spec = Some(":1".to_owned());
+        let t0 = Instant::now();
+
+        vm.set_worker_busy(true, t0);
+        assert!(vm.worker_busy);
+        assert!(!vm.check_worker_polling_timeout(t0 + Duration::from_secs(9)));
+        assert!(vm.worker_busy);
+        assert!(vm.last_error.is_none());
+
+        assert!(vm.check_worker_polling_timeout(t0 + WORKER_POLLING_TIMEOUT));
+        assert!(!vm.worker_busy);
+        assert!(vm.worker_busy_since.is_none());
+        assert!(vm.last_error.is_some());
+        assert!(vm.toast.as_ref().is_some_and(|t| t.is_error));
+
+        // Subsequent busy=false cleanly clears state without errors.
+        vm.set_worker_busy(true, t0);
+        vm.set_worker_busy(false, t0 + Duration::from_secs(1));
+        assert!(!vm.worker_busy);
+        assert!(vm.worker_busy_since.is_none());
+    }
+
+    #[test]
+    fn app_list_auto_refresh_due_respects_toggle_and_interval() {
+        let mut vm = GuiViewModel::new(Language::En, false);
+        let t0 = Instant::now();
+
+        vm.app_list_auto_refresh = false;
+        assert_eq!(vm.app_list_auto_refresh_due(t0), None);
+
+        vm.app_list_auto_refresh = true;
+        vm.app_list_refresh_interval_secs = 5;
+        assert_eq!(vm.app_list_auto_refresh_due(t0), Some(Duration::ZERO));
+
+        vm.app_list_last_refresh_at = Some(t0);
+        assert_eq!(
+            vm.app_list_auto_refresh_due(t0 + Duration::from_secs(2)),
+            Some(Duration::from_secs(3))
+        );
+        assert_eq!(
+            vm.app_list_auto_refresh_due(t0 + Duration::from_secs(5)),
+            Some(Duration::ZERO)
+        );
+        assert_eq!(
+            vm.app_list_auto_refresh_due(t0 + Duration::from_secs(12)),
+            Some(Duration::ZERO)
+        );
+    }
+
+    #[test]
+    fn show_polling_indicator_debounces_fast_polls() {
+        let mut vm = GuiViewModel::new(Language::En, false);
+        assert!(vm.app_list_auto_refresh);
+
+        let t0 = Instant::now();
+        vm.set_worker_busy(true, t0);
+        assert!(!vm.show_polling_indicator(t0));
+        assert!(!vm.show_polling_indicator(t0 + Duration::from_millis(120)));
+        assert!(vm.show_polling_indicator(t0 + POLLING_INDICATOR_DEBOUNCE));
+
+        vm.set_worker_busy(false, t0 + Duration::from_millis(300));
+        assert!(!vm.show_polling_indicator(t0 + Duration::from_millis(400)));
     }
 }

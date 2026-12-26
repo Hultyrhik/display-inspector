@@ -23,6 +23,7 @@ use display_inspector_core::{
 const CMD_CHANNEL_CAP: usize = 32;
 const EVENT_CHANNEL_CAP: usize = 64;
 const WORKER_SLEEP_CAP: Duration = Duration::from_millis(80);
+const DISPLAY_SWITCH_CONNECT_TIMEOUT: Duration = Duration::from_secs(5);
 
 /// Commands sent from the UI thread to the background worker.
 #[derive(Debug)]
@@ -195,6 +196,48 @@ impl Drop for GuiWorker {
         let _ = self.cmd_tx.try_send(WorkerCommand::Shutdown);
         if let Some(handle) = self.handle.take() {
             let _ = handle.join();
+        }
+    }
+}
+
+fn connect_backend_with_timeout(
+    display: String,
+    timeout: Duration,
+    lang: Language,
+) -> Result<X11Backend, ErrorReport> {
+    let (tx, rx) = mpsc::sync_channel::<Result<X11Backend, ErrorReport>>(1);
+    let probe_display = display.clone();
+    let spawn_res = thread::Builder::new()
+        .name("di-display-probe".to_owned())
+        .spawn(move || {
+            let mut target = ConnectionTarget::for_display(probe_display);
+            target.io_timeout = timeout.min(Duration::from_secs(4));
+            let res = X11Backend::connect(target).map_err(|err| err.to_report(lang));
+            let _ = tx.send(res);
+        });
+    if let Err(err) = spawn_res {
+        return Err(display_inspector_core::InspectorError::DisplayConnect {
+            target: display,
+            detail: format!("failed to spawn display probe thread: {err}"),
+        }
+        .to_report(lang));
+    }
+    match rx.recv_timeout(timeout) {
+        Ok(res) => res,
+        Err(mpsc::RecvTimeoutError::Timeout) => {
+            let timeout_ms = u64::try_from(timeout.as_millis()).unwrap_or(5_000);
+            Err(display_inspector_core::InspectorError::ServerTimeout {
+                target: display,
+                timeout_ms,
+            }
+            .to_report(lang))
+        }
+        Err(mpsc::RecvTimeoutError::Disconnected) => {
+            Err(display_inspector_core::InspectorError::DisplayConnect {
+                target: display,
+                detail: "display probe thread exited unexpectedly".to_owned(),
+            }
+            .to_report(lang))
         }
     }
 }
@@ -574,8 +617,11 @@ fn worker_loop(
                 WorkerCommand::SwitchDisplay { display } => {
                     let _ = event_tx.try_send(WorkerEvent::Status { busy: true });
                     ctx.request_repaint();
-                    let target = ConnectionTarget::for_display(display.clone());
-                    let switch_res = match X11Backend::connect(target) {
+                    let switch_res = match connect_backend_with_timeout(
+                        display.clone(),
+                        DISPLAY_SWITCH_CONNECT_TIMEOUT,
+                        lang,
+                    ) {
                         Ok(new_backend) => {
                             visual_backend = None;
                             visual_tracker = ElementLeakTracker::new();
@@ -597,7 +643,7 @@ fn worker_loop(
                                 (0, Ok(0))
                             }
                         }
-                        Err(err) => (0, Err(err.to_report(lang))),
+                        Err(report) => (0, Err(report)),
                     };
                     let _ = event_tx.try_send(WorkerEvent::DisplaySwitched {
                         generation: switch_res.0,

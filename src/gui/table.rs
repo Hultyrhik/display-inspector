@@ -690,6 +690,35 @@ where
     inner.response.rect.width()
 }
 
+/// Consumes vertical scroll-wheel input when a hovered inner `ScrollArea` is actually scrollable,
+/// preventing nested `ScrollArea`s from scrolling both themselves and an enclosing page scroll.
+///
+/// Call this right after the inner `ScrollArea::show` / `show_rows` returns (before the outer
+/// `ScrollArea` finishes its pass and inspects the frame's wheel delta).
+pub fn isolate_inner_scroll_wheel(ui: &Ui, inner_rect: Rect, content_size_y: f32) {
+    let is_scrollable = content_size_y > inner_rect.height() + 1.0;
+    if should_consume_inner_scroll(is_scrollable, ui.rect_contains_pointer(inner_rect)) {
+        ui.ctx().input_mut(|i| {
+            i.smooth_scroll_delta.y = 0.0;
+            i.raw_scroll_delta.y = 0.0;
+            i.events.retain(|ev| {
+                !matches!(
+                    ev,
+                    egui::Event::MouseWheel {
+                        delta, modifiers, ..
+                    } if delta.y.abs() > 0.0 && !modifiers.ctrl && !modifiers.command
+                )
+            });
+        });
+    }
+}
+
+/// Pure predicate deciding whether an inner scroll container should consume vertical wheel input.
+#[must_use]
+pub const fn should_consume_inner_scroll(is_scrollable: bool, pointer_inside: bool) -> bool {
+    is_scrollable && pointer_inside
+}
+
 /// Renders a fixed-height table row suitable for virtualized `ScrollArea::show_rows`.
 ///
 /// Uses `style.min_height` (minimum `16.0 pt`) as the exact row height.
@@ -1246,5 +1275,13 @@ mod tests {
                 "pipeline grid overflow at avail={avail}: row_w={row_w}"
             );
         }
+    }
+
+    #[test]
+    fn should_consume_inner_scroll_only_when_scrollable_and_hovered() {
+        assert!(should_consume_inner_scroll(true, true));
+        assert!(!should_consume_inner_scroll(false, true));
+        assert!(!should_consume_inner_scroll(true, false));
+        assert!(!should_consume_inner_scroll(false, false));
     }
 }
