@@ -9,6 +9,7 @@ pub mod match_app;
 pub mod render_once;
 pub mod terminal;
 pub mod tui;
+pub mod watchdog;
 
 #[cfg(feature = "gui")]
 use std::io::IsTerminal;
@@ -196,6 +197,16 @@ pub fn run(args: &[String], lang: Language) -> ExitCode {
     let use_color = resolve_color_from_env(color_mode, is_tty);
     let ascii = resolve_ascii_from_env(cli.ascii);
     let has_selection = cli.app.is_some() || cli.pid.is_some() || cli.id.is_some();
+
+    if watchdog::is_watchdog_mode(&cli) {
+        if let Err(detail) = watchdog::validate_watchdog_args(&cli) {
+            let err = InspectorError::Config { detail };
+            let report = err.to_report(lang);
+            let _ = write_stderr_safe(&report.format_human(lang, cli.debug));
+            return ExitCode::from(2);
+        }
+        return watchdog::run_watchdog(&cli, ascii, lang, &log_buffer);
+    }
 
     if cli.once || !is_tty {
         return run_non_interactive(&cli, has_selection, use_color, ascii, lang, &log_buffer);

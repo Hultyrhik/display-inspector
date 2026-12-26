@@ -39,6 +39,7 @@ pub mod system_explain;
 pub mod system_info;
 pub mod time;
 pub mod visual;
+pub mod watchdog;
 
 pub use backend::{
     is_transient_x11_error, select_client_pid, AtomCache, DisplayBackend, MockBackend, ResolvedPid,
@@ -153,6 +154,11 @@ pub use visual::{
     PixelContentSummary, VisualCaptureConfig, VisualCaptureStats, VisualCaptureStatus,
     VisualElementEntry, ZPixmapLayout, DEFAULT_MAX_CAPTURE_DIMENSION,
     DEFAULT_MAX_ELEMENTS_PER_CAPTURE, DEFAULT_MAX_ELEMENT_BYTES,
+};
+pub use watchdog::{
+    evaluate_watchdog_policy, parse_plus_f64, parse_plus_u64, xml_escape, ResourceThreshold,
+    WatchdogBaseline, WatchdogCheckResult, WatchdogDuration, WatchdogExitCode, WatchdogObservation,
+    WatchdogPolicy, WatchdogReport, DEFAULT_POST_EXIT_GRACE_SECS,
 };
 
 /// Environment variable injected by release CI (task 008) to stamp versions like `0.1`, `0.2`.

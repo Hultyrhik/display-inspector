@@ -6,7 +6,10 @@ use std::path::{Path, PathBuf};
 use clap::{Args, CommandFactory, Parser, Subcommand, ValueEnum};
 use clap_complete::{generate, Shell};
 use clap_mangen::Man;
-use display_inspector_core::{app_version, InspectorError};
+use display_inspector_core::{
+    app_version, parse_plus_f64, parse_plus_u64, InspectorError, ResourceThreshold,
+    DEFAULT_POST_EXIT_GRACE_SECS,
+};
 
 use super::terminal::ColorMode;
 
@@ -122,6 +125,94 @@ pub struct Cli {
     /// Compare current snapshot against a previously saved Baseline JSON file.
     #[arg(long = "diff-baseline", value_name = "PATH")]
     pub diff_baseline: Option<PathBuf>,
+
+    /// QA/CI Watchdog: monitor the selected application for exactly N seconds.
+    #[arg(
+        long = "watch-seconds",
+        value_name = "N",
+        conflicts_with = "until_exit"
+    )]
+    pub watch_seconds: Option<u64>,
+
+    /// QA/CI Watchdog: monitor until the target process exits, plus post-exit grace check.
+    #[arg(long = "until-exit", conflicts_with = "watch_seconds")]
+    pub until_exit: bool,
+
+    /// Safety timeout in seconds for --until-exit (exits with code 124 on expiry).
+    #[arg(long = "max-wait-seconds", value_name = "T")]
+    pub max_wait_seconds: Option<u64>,
+
+    /// Seconds to keep checking after process exit for OrphanedLeak (default: 3).
+    #[arg(
+        long = "post-exit-grace-secs",
+        value_name = "S",
+        default_value_t = DEFAULT_POST_EXIT_GRACE_SECS
+    )]
+    pub post_exit_grace_secs: u64,
+
+    /// Wait up to W seconds for the target application to appear on the display server.
+    #[arg(long = "wait-for-app-secs", value_name = "W")]
+    pub wait_for_app_secs: Option<u64>,
+
+    /// Ignore initial startup allocations for S seconds and auto-capture Baseline after warmup.
+    #[arg(long = "warmup-seconds", value_name = "S", default_value_t = 0)]
+    pub warmup_seconds: u64,
+
+    /// Return exit code 10 if SuspectedLeak or OrphanedLeak is detected.
+    #[arg(long = "fail-on-leak")]
+    pub fail_on_leak: bool,
+
+    /// Fail (exit code 10) if total objects exceed N.
+    #[arg(long = "max-objects", value_name = "N")]
+    pub max_objects: Option<u64>,
+
+    /// Fail (exit code 10) if object growth over Baseline exceeds +N.
+    #[arg(
+        long = "max-object-growth",
+        value_name = "+N",
+        value_parser = parse_plus_u64
+    )]
+    pub max_object_growth: Option<u64>,
+
+    /// Fail (exit code 10) if estimated memory exceeds MB (MiB).
+    #[arg(long = "max-memory-mb", value_name = "MB")]
+    pub max_memory_mb: Option<f64>,
+
+    /// Fail (exit code 10) if memory growth over Baseline exceeds +MB (MiB).
+    #[arg(
+        long = "max-memory-growth-mb",
+        value_name = "+MB",
+        value_parser = parse_plus_f64
+    )]
+    pub max_memory_growth_mb: Option<f64>,
+
+    /// Fail (exit code 10) if a resource count exceeds N (repeatable, e.g. Cursor=50).
+    #[arg(
+        long = "max-resource",
+        value_name = "TYPE=N",
+        value_parser = ResourceThreshold::parse
+    )]
+    pub max_resource: Vec<ResourceThreshold>,
+
+    /// Fail (exit code 10) if a resource grows over Baseline by more than +N (e.g. Cursor=+2).
+    #[arg(
+        long = "max-resource-growth",
+        value_name = "TYPE=+N",
+        value_parser = ResourceThreshold::parse
+    )]
+    pub max_resource_growth: Vec<ResourceThreshold>,
+
+    /// Reference JSON baseline file from a previous release for Watchdog comparison.
+    #[arg(long = "baseline-file", value_name = "PATH")]
+    pub baseline_file: Option<PathBuf>,
+
+    /// Write a standard JUnit XML report for CI systems (GitHub Actions, GitLab CI, Jenkins).
+    #[arg(long = "junit-xml", value_name = "PATH")]
+    pub junit_xml: Option<PathBuf>,
+
+    /// Print only a concise single-line PASS/FAIL verdict in Watchdog mode.
+    #[arg(short = 'q', long = "quiet")]
+    pub quiet: bool,
 
     /// Show extended server diagnostics, poll timings, raw XIDs/atoms, and Debug Info log buffer.
     #[arg(short = 'd', long = "debug", global = true)]
@@ -565,5 +656,60 @@ mod tests {
             panic!("expected DemoLeak subcommand");
         };
         assert_eq!(clean.cleanup_xid, Some(0x0040_0000));
+    }
+
+    #[test]
+    fn parses_watchdog_flags_and_rejects_conflicting_modes() {
+        let cli = parse(&[
+            "-a",
+            "demo",
+            "--until-exit",
+            "--max-wait-seconds",
+            "30",
+            "--post-exit-grace-secs",
+            "2",
+            "--wait-for-app-secs",
+            "5",
+            "--warmup-seconds",
+            "1",
+            "--fail-on-leak",
+            "--max-objects",
+            "100",
+            "--max-object-growth",
+            "+10",
+            "--max-memory-mb",
+            "16.5",
+            "--max-memory-growth-mb",
+            "+2.5",
+            "--max-resource",
+            "Cursor=50",
+            "--max-resource-growth",
+            "Pixmap=+4",
+            "--baseline-file",
+            "/tmp/base.json",
+            "--junit-xml",
+            "/tmp/junit.xml",
+            "--quiet",
+        ])
+        .unwrap();
+        assert!(cli.until_exit);
+        assert_eq!(cli.max_wait_seconds, Some(30));
+        assert_eq!(cli.post_exit_grace_secs, 2);
+        assert_eq!(cli.wait_for_app_secs, Some(5));
+        assert_eq!(cli.warmup_seconds, 1);
+        assert!(cli.fail_on_leak);
+        assert_eq!(cli.max_objects, Some(100));
+        assert_eq!(cli.max_object_growth, Some(10));
+        assert_eq!(cli.max_memory_mb, Some(16.5));
+        assert_eq!(cli.max_memory_growth_mb, Some(2.5));
+        assert_eq!(cli.max_resource.len(), 1);
+        assert_eq!(cli.max_resource_growth.len(), 1);
+        assert_eq!(cli.baseline_file, Some(PathBuf::from("/tmp/base.json")));
+        assert_eq!(cli.junit_xml, Some(PathBuf::from("/tmp/junit.xml")));
+        assert!(cli.quiet);
+
+        assert!(parse(&["-a", "demo", "--watch-seconds", "5", "--until-exit"]).is_err());
+        assert!(parse(&["-a", "demo", "--max-resource", "bad"]).is_err());
+        assert!(parse(&["-a", "demo", "--max-object-growth", "-1"]).is_err());
     }
 }

@@ -1,7 +1,7 @@
 # Задача 018: [CLI / Автоматизация] QA/CI Watchdog-режим (`--watch-seconds`, `--until-exit`, `--fail-on-leak`, `--baseline-file`, пороги)
 
 - **Приоритет:** Высокий
-- **Статус:** Not finished
+- **Статус:** Finished
 - **Зависимости:** `004`, `005`, `006`, `010`, `013`, `017`
 
 ## Цель
@@ -36,8 +36,16 @@
    - Добавить готовый рецепт GitHub Actions / GitLab CI с `xvfb-run` и `display-inspector --until-exit --fail-on-leak` в `README.md`.
 
 ## Критерии приёмки
-- [ ] Юнит-тесты парсера порогов, логики `--warmup-seconds`, генератора `--junit-xml` и всех кодов возврата (`0`, `1`, `2`, `10`, `124`, `130`).
-- [ ] E2E-тест под `Xvfb` №1: `demo-leak --resource cursor --retain-after-exit` + Watchdog `--until-exit --fail-on-leak -o report.json --junit-xml junit.xml` → код выхода `10`, валидные `report.json` и `junit.xml`.
-- [ ] E2E-тест под `Xvfb` №2: `demo-leak --cleanup` + Watchdog `--until-exit --fail-on-leak` → код выхода `0`.
-- [ ] E2E-тест №3: `--wait-for-app-secs 5` корректно дожидается приложения, стартовавшего через 1 секунду после запуска Watchdog.
-- [ ] Все проверки `./scripts/check.sh` проходят без ошибок.
+- [x] Юнит-тесты парсера порогов, логики `--warmup-seconds`, генератора `--junit-xml` и всех кодов возврата (`0`, `1`, `2`, `10`, `124`, `130`).
+- [x] E2E-тест под `Xvfb` №1: `demo-leak --resource cursor --retain-after-exit` + Watchdog `--until-exit --fail-on-leak -o report.json --junit-xml junit.xml` → код выхода `10`, валидные `report.json` и `junit.xml`.
+- [x] E2E-тест под `Xvfb` №2: `demo-leak --cleanup` + Watchdog `--until-exit --fail-on-leak` → код выхода `0`.
+- [x] E2E-тест №3: `--wait-for-app-secs 5` корректно дожидается приложения, стартовавшего через 1 секунду после запуска Watchdog.
+- [x] Все проверки `./scripts/check.sh` проходят без ошибок.
+
+## Результаты реализации и верификации
+- Реализовано UI-независимое ядро `crates/core/src/watchdog.rs` (`WatchdogExitCode`, `WatchdogDuration`, `ResourceThreshold`, `WatchdogPolicy`, `WatchdogBaseline`, `WatchdogObservation`, `WatchdogReport`, `evaluate_watchdog_policy`, атомарный `write_junit_xml` с XML-экранированием, `parse_plus_u64`/`parse_plus_f64`).
+- Добавлены CLI-флаги Watchdog в `src/cli/args.rs` и раннер `src/cli/watchdog.rs` с ожиданием приложения (`--wait-for-app-secs`), прогревом (`--warmup-seconds`), пост-выходной проверкой (`--post-exit-grace-secs`), защитным таймаутом (`--max-wait-seconds`), обработкой `SIGINT`/`SIGTERM` (`130`) и гарантированным сохранением `-o`, `--export-bundle`, `--junit-xml`.
+- Добавлены рецепты GitHub Actions и GitLab CI (`xvfb-run`) и таблица кодов завершения в `README.md`.
+- Верификация:
+  - `./scripts/check.sh` — **10/10 PASS** (fmt, clippy `--all-features`/`--no-default-features`, unit/integration tests, hygiene/links, desktop/appstream, shellcheck, build-latest, smoke-run).
+  - `DISPLAY_INSPECTOR_REQUIRE_XVFB=1 cargo test --test e2e_watchdog -- --nocapture` — **3/3 PASS** под реальным `Xvfb`.

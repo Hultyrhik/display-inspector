@@ -237,6 +237,68 @@ make compare-alternatives-live   # Только чтение: сравнение
 
 ---
 
+## QA / CI Watchdog (автоматический контроль утечек)
+
+Неинтерактивный Watchdog позволяет запускать `display-inspector` параллельно с автотестами GUI-приложения, пропускать прогрев (`--warmup-seconds`), выполнять пост-проверку после завершения процесса (`--post-exit-grace-secs`, по умолчанию `3` с), проверять пороги и сохранять историю + JUnit XML даже при падении или `SIGTERM`/`SIGINT`.
+
+### Коды завершения (`Exit Codes`)
+
+| Код | Вердикт | Описание |
+|---|---|---|
+| `0` | `PASS` | Утечек и превышений заданных порогов не обнаружено |
+| `1` | `ERROR` | Системная ошибка, сбой подключения к X-серверу или ошибка записи отчёта |
+| `2` | `ERROR` | Ошибка аргументов CLI, конфликт кандидатов `-a` или приложение не появилось за `--wait-for-app-secs` |
+| `10` | `FAIL` | Обнаружена утечка (`SuspectedLeak` / `OrphanedLeak`) или нарушен порог |
+| `124` | `TIMEOUT` | Истёк защитный таймаут `--max-wait-seconds` в режиме `--until-exit` |
+| `130` | `INTERRUPTED` | Прервано по `SIGINT` / `SIGTERM` (отчёты `-o` / `--junit-xml` сохранены на диск) |
+
+### Пример для GitHub Actions
+
+```yaml
+- name: Check X11 resource leaks
+  run: |
+    xvfb-run -a bash -c '
+      ./my-gui-app --test-scenario &
+      APP_PID=$!
+      display-inspector -p "$APP_PID" \
+        --wait-for-app-secs 10 \
+        --warmup-seconds 2 \
+        --until-exit \
+        --max-wait-seconds 120 \
+        --post-exit-grace-secs 3 \
+        --fail-on-leak \
+        --max-resource-growth Cursor=+2 \
+        -o leak-report.json \
+        --junit-xml leak-junit.xml
+    '
+```
+
+### Пример для GitLab CI
+
+```yaml
+gui_leak_check:
+  script:
+    - |
+      xvfb-run -a bash -c '
+        ./my-gui-app --smoke &
+        display-inspector -a my-gui-app \
+          --wait-for-app-secs 10 \
+          --until-exit \
+          --fail-on-leak \
+          --quiet \
+          -o leak-report.json \
+          --junit-xml leak-junit.xml
+      '
+  artifacts:
+    when: always
+    paths:
+      - leak-report.json
+    reports:
+      junit: leak-junit.xml
+```
+
+---
+
 ## Troubleshooting
 
 ### Ubuntu 24.04 / 26.04 (Wayland и XWayland)
