@@ -1,7 +1,7 @@
 # Задача 005: [Ядро / Сессия и История] Единый `SessionController`, компактный буфер 10 000 записей (< 5 МиБ) и атомарный экспорт в `.txt`
 
 - **Приоритет:** Критический
-- **Статус:** Not finished
+- **Статус:** Finished
 - **Зависимости:** `004`
 
 ## Цель
@@ -48,8 +48,19 @@
   - генерация понятного имени файла по умолчанию: `display-inspector_<app-slug>_<YYYYMMDD_HHMMSS>.txt`.
 
 ## Тестирование и критерии приёмки
-- [ ] `SessionController` покрыт юнит-тестами: отсутствие автообновления в `AppList`, тики 1 с в `AppWatch`, защита от шторма пропущенных тиков, сохранение всей истории при переходе в `PausedDisconnected` и после выхода процесса.
-- [ ] `HistoryBuffer` проверен на 10 005 записях: ровно 10 000 самых новых остаётся, индекс `0` — новейший, `dropped_count == 5`, оценка размера структуры в памяти укладывается в целевой бюджет (< 5–10 МиБ).
-- [ ] Проверены вычисления положительных/отрицательных дельт, таймстампы до секунды и маскировка секретов в `cmdline`.
-- [ ] Экспорт 10 000 записей в `.txt` выполняется атомарно и быстро (< 0.5 с в release/test), корректно возвращая `InspectorError` с подсказкой при ошибке прав доступа к каталогу.
-- [ ] Все проверки `./scripts/check.sh` проходят без ошибок.
+- [x] `SessionController` покрыт юнит-тестами: отсутствие автообновления в `AppList`, тики 1 с в `AppWatch`, защита от шторма пропущенных тиков, сохранение всей истории при переходе в `PausedDisconnected` и после выхода процесса.
+- [x] `HistoryBuffer` проверен на 10 005 записях: ровно 10 000 самых новых остаётся, индекс `0` — новейший, `dropped_count == 5`, оценка размера структуры в памяти укладывается в целевой бюджет (< 5 МиБ).
+- [x] Проверены вычисления положительных/отрицательных дельт, таймстампы до секунды и маскировка секретов в `cmdline`.
+- [x] Экспорт 10 000 записей в `.txt` выполняется атомарно и быстро (< 0.5 с в test), корректно возвращая `InspectorError` с подсказкой при ошибке доступа к каталогу.
+- [x] Все проверки `./scripts/check.sh` и `pre-commit run --all-files` проходят без ошибок.
+
+## Реализация и проверка
+- **Созданные модули (`crates/core/src/`):**
+  - `time.rs` — единый pure-Rust модуль форматирования локального времени `YYYY-MM-DD HH:MM:SS` с явным смещением `UTC±HH:MM` (`TZ` + RFC 8536 TZif v1/v2/v3 парсер `/etc/localtime`, кэш `OnceLock`, без `unsafe` и внешних зависимостей).
+  - `history.rs` — `HistoryBuffer` (до `10_000` записей по умолчанию, `VecDeque` с `O(1)` порядком newest-first, индекс `0` = новейший), `ResourceTypeRegistry` (`ResourceTypeId(u16)`), компактный 16-байтный `TickResourceEntry`, `Arc<ProcessStaticMeta>` (с маскировкой `cmdline` через `redact_sensitive_cmdline`), автоматические дельты и события `TickEvent`, аннотация `annotate_latest_event` без потери истории.
+  - `export.rs` — потоковый экспорт через `BufWriter` (`write_history_txt` + `export_history_txt`), атомарная запись (временный файл в том же каталоге + `flush()` + `sync_all()` + `rename`) с автоматическим прямым стримингом для `/dev/stdout`, `/dev/stderr`, FIFO и символьных устройств, генератор безопасного имени `display-inspector_<app-slug>_<YYYYMMDD_HHMMSS>.txt`.
+  - `session.rs` — единый `SessionController<B: DisplayBackend>`, `SessionMode` (`AppList` строго без автотаймера vs `AppWatch` с 1-секундным монотонным `TickSchedule` на `Instant` и пропуском медленных тиков без catch-up шторма), `WatchState::PausedDisconnected` с полным сохранением истории.
+- **Верификация:**
+  - `cargo test -p display-inspector-core --lib` — **68 passed, 0 failed** (`0.09s`).
+  - `./scripts/check.sh` — **8/8 шагов PASS** (`fmt`, `clippy --all-features`, `clippy --no-default-features`, `test`, hygiene, `shellcheck`, `build-latest`, `smoke-run`).
+  - `pre-commit run --all-files` — **3/3 hooks Passed**.

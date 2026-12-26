@@ -13,16 +13,24 @@
 //! - [`backend`]: [`DisplayBackend`] trait, pipelined [`X11Backend`], and [`MockBackend`].
 //! - [`fixtures`]: reproducible valid, leaking, and invalid/fault test application scenarios.
 //! - [`visual`]: pure-Rust 1:1 RGBA visual element capture, leak attribution, and PNG export.
+//! - [`time`]: unified local wall-clock timestamp formatting (`YYYY-MM-DD HH:MM:SS` + `UTC±HH:MM`).
+//! - [`history`]: compact `O(1)` 10,000-record ring buffer (`HistoryBuffer`, `< 5 MiB`).
+//! - [`export`]: streaming atomic `.txt` history exporter with secret redaction.
+//! - [`session`]: unified `SessionController` state machine for CLI and GUI.
 
 pub mod backend;
 pub mod error;
+pub mod export;
 pub mod fixtures;
+pub mod history;
 pub mod i18n;
 pub mod leak;
 pub mod logging;
 pub mod model;
 pub mod procfs;
+pub mod session;
 pub mod system_info;
+pub mod time;
 pub mod visual;
 
 pub use backend::{
@@ -30,10 +38,19 @@ pub use backend::{
     X11Backend, MAX_ATOM_CACHE_ENTRIES,
 };
 pub use error::{ErrorCode, ErrorReport, InspectorError};
+pub use export::{
+    default_export_filename, export_history_txt, slugify_app_name, write_history_txt,
+    ExportMetadata, ExportReport,
+};
 pub use fixtures::{
     cleanup_retained_client, generate_test_pattern_bgra, run_blackhole_timeout_probe, run_test_app,
     sanitize_display_text, TestAppCategory, TestAppConfig, TestAppRunSummary, TestAppScenario,
     DEFAULT_MAX_HOLD_MS, DEFAULT_MAX_OBJECTS, DEFAULT_MAX_PIXMAP_BYTES,
+};
+pub use history::{
+    validate_max_records, HistoryBuffer, ProcessStaticMeta, ResourceHistoryStats, ResourceTypeId,
+    ResourceTypeRegistry, TickEvent, TickRecord, TickResourceDelta, TickResourceEntry,
+    DEFAULT_MAX_RECORDS, MAX_ALLOWED_RECORDS, MAX_INTERNED_RESOURCE_TYPES, MIN_MAX_RECORDS,
 };
 pub use i18n::{t, Language, TextKey};
 pub use leak::{
@@ -56,6 +73,10 @@ pub use procfs::{
     verify_process_identity_from_stat, ProcStatInfo, ProcStatusInfo, ProcessDetails,
     ProcessIdentityCheck, ProcessProbeResult,
 };
+pub use session::{
+    AppListSortKey, AppListState, SessionController, SessionMode, TickSchedule, WatchState,
+    WatchTickOutcome, DEFAULT_WATCH_INTERVAL,
+};
 pub use system_info::{
     redact_sensitive_cmdline, AuthFileCandidate, DataSourceKind, DataSourceRecord,
     DataSourcesSummary, DisplayPipelineSummary, DisplayProcessInfo, DisplayProcessRole,
@@ -63,6 +84,11 @@ pub use system_info::{
     GraphicsOutputsInfo, InfoCategory, LibraryProbeInfo, MonitorConnectorInfo, OsPlatformInfo,
     PipelineStage, PrimaryDisplayMethod, SecurityContextInfo, SourceAccessStatus,
     SystemDisplayProfile,
+};
+pub use time::{
+    current_local_timestamp, current_unix_secs, format_filename_timestamp, format_local_timestamp,
+    format_utc_offset, local_utc_offset_secs, parse_fixed_tz_env, resolve_timestamp,
+    resolve_timestamp_with_offset, TimestampInfo,
 };
 pub use visual::{
     capture_client_visuals_on_conn, cluster_duplicate_visuals, decode_xfixes_cursor_argb_to_rgba,
