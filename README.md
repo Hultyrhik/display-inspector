@@ -1,159 +1,270 @@
 # display-inspector
-Vide coded tool to check debian window servers
 
-## Development Requirements
+Автономная production-ready утилита на **Rust** (**CLI + TUI + GUI в едином бинарном файле**) для инспекции клиентов оконных серверов Linux (**Xorg / X11**, **XWayland**, с диагностикой среды **Wayland** и GPU-буферов), поиска утечек серверных ресурсов в реальном времени и **после завершения процесса**, а также визуального анализа окон, пиксмапов и курсоров.
 
-> **Note:** The repository is currently in the planning/architecture phase (see [docs/plan/README.md](docs/plan/README.md)). The Rust project, `Makefile`, `scripts/bootstrap-dev.sh`, and `scripts/check.sh` are scheduled to be added starting in task `003`.
+---
 
-| Category | Requirements | Purpose |
-| --- | --- | --- |
-| **Rust Toolchain** | `rustup` (`rustc`, `cargo`, `rustfmt`, `clippy`) | Build, format, lint, and test the unified CLI/TUI/GUI binary |
-| **Build & Packaging** | `build-essential`, `pkg-config`, `make`, `git`, `curl`, `ca-certificates`, `dpkg-dev`, `binutils`, `xz-utils`, `python3` | Compile native deps, build `.deb` packages (`-Zxz`), inspect ELF ABI/DT_NEEDED (`readelf`, `objdump`, `ar`), run hygiene checks |
-| **Testing & GUI Runtime** | `xvfb`, `xauth`, `libgl1-mesa-dri`, `libx11-6`, `libwayland-client0`, `libxkbcommon0`, `libegl1`, `libgl1`, `fonts-dejavu-core`, `fonts-liberation` | E2E leak tests under `Xvfb`, `llvmpipe` software rendering, runtime `dlopen` GUI libraries, and Cyrillic font support |
-| **Linting & Validation** | `shellcheck`, `pre-commit`, `lintian`, `jq`, `desktop-file-utils`, `appstream` | Shell/hook checks, `.deb` policy checks, `.desktop` and AppStream metadata validation |
-| **Optional (ABI & Supply Chain)** | `zig`, `cargo-zigbuild`, `cargo-deny` | Cross-building for `glibc <= 2.28` (Astra Linux 1.7) and auditing dependency licenses/CVEs |
+## Ключевые преимущества
 
-## Install All on Ubuntu 26.04 LTS
+- **Единый автономный бинарник без жёстких GUI-зависимостей:** инспекция X11 работает через pure-Rust `x11rb` и `/proc` без линковки к `libX11.so` / `libxcb.so`. Режим `--gui` загружает графические библиотеки динамически (`dlopen`) с программным fallback (`llvmpipe`), поэтому CLI/TUI гарантированно запускается даже на минимальном сервере по SSH.
+- **Многоуровневый детектор утечек:**
+  - *в реальном времени:* алгоритм «нижней полки» (rolling floor) ловит непрерывные и ступенчатые утечки `Cursor`, `Pixmap`, `GC`, `Window` без ложных срабатываний на кэшах рендера;
+  - *после остановки процесса:* отслеживает `SetCloseDownMode(RetainPermanent/RetainTemporary)`, унаследованные X11-сокеты без `FD_CLOEXEC`, `Zombie`/`D`-состояния и удержание ссылок композитором/WM.
+- **История и экспорт:** кольцевой буфер до **10 000 записей** (< 5 МиБ RAM), **новейшая запись всегда сверху**, таймстампы с точностью до секунды (`YYYY-MM-DD HH:MM:SS`), скрытие/очистка неизменившихся снимков и атомарный экспорт в `.txt`.
+- **Визуальный инспектор элементов (1:1):** захват окон, отдельных `Pixmap` и активного курсора (RGBA), группировка дубликатов утечек и просмотр в режиме «Как выглядят утекающие элементы».
+- **Безопасность по умолчанию:** работа без `root`, защита от переиспользования PID через `(pid, starttime)`, маркировка собственных соединений `[self]`, таймауты сокетов X11 и маскировка секретов при экспорте.
 
-Tested package names against Ubuntu 26.04 (Resolute Raccoon). Ensure the `universe` repository is enabled (required for `xvfb`, `shellcheck`, `pre-commit`, and `zig`).
+## Матрица совместимости
 
-### Quick install (one command)
+| ОС | `glibc` | Окружение / Особенности | Оконные серверы | Статус |
+| --- | --- | --- | --- | --- |
+| **Astra Linux 1.7** | 2.28 | Fly, PARSEC / МРД / МКЦ / ЗПС, `dpkg` 1.19 (`-Zxz`) | Xorg / X11 | Поддерживается (`.deb` `amd64`) |
+| **Astra Linux 1.8** | 2.36 | Fly, PARSEC / ЗПС | Xorg / X11, XWayland | Поддерживается (`.deb` `amd64`) |
+| **Ubuntu 24.04 LTS** | 2.39 | GNOME / Wayland | XWayland, Xorg / X11, диагностика Wayland | Поддерживается (`.deb` `amd64`) |
+| **Ubuntu 26.04 LTS** | ≥ 2.39 | GNOME / Wayland (XWayland on-demand) | XWayland, Xorg / X11, диагностика Wayland | Поддерживается (`.deb` `amd64`) |
 
-Uses [Makefile](Makefile) to install system packages, `rustup` (`rustfmt`, `clippy`), and optional Cargo tools:
+**Архитектуры:** готовый `.deb`-пакет публикуется для `amd64`; исходный код переносим и собирается из исходников на `arm64` (в т.ч. Байкал-М) и `e2k` (Эльбрус).
 
-```bash
-make install-dependencies
-source "$HOME/.cargo/env"
-```
+---
 
-### Manual steps
+## Quickstart (быстрый старт за 60 секунд)
 
-#### 1. Install system packages
+### 1. Установка из GitHub Releases (`.deb`)
 
-```bash
-sudo apt update
-sudo apt install -y \
-  build-essential \
-  pkg-config \
-  make \
-  git \
-  curl \
-  ca-certificates \
-  dpkg-dev \
-  binutils \
-  xz-utils \
-  python3 \
-  xvfb \
-  xauth \
-  libgl1-mesa-dri \
-  libx11-6 \
-  libwayland-client0 \
-  libxkbcommon0 \
-  libegl1 \
-  libgl1 \
-  fonts-dejavu-core \
-  fonts-liberation \
-  shellcheck \
-  pre-commit \
-  lintian \
-  jq \
-  desktop-file-utils \
-  appstream \
-  zig
-```
-
-#### 2. Install Rust toolchain (`rustup`, `rustfmt`, `clippy`)
-
-Using `rustup` is recommended over Ubuntu's `rustc`/`cargo` packages so `rust-toolchain.toml`, `rustfmt`, and `clippy` stay in sync with the project:
+Скачайте `display-inspector_<VER>_amd64.deb` и `SHA256SUMS` со страницы **GitHub Releases**, проверьте контрольную сумму и установите пакет:
 
 ```bash
-curl --proto '=https' --tlsv1.2 -sSf https://sh.rustup.rs | sh -s -- -y --component rustfmt,clippy
-source "$HOME/.cargo/env"
-```
+sha256sum -c SHA256SUMS --ignore-missing
+sudo apt install ./display-inspector_*_amd64.deb
 
-#### 3. Install optional Cargo tools
-
-```bash
-cargo install cargo-zigbuild cargo-deny --locked
-```
-
-#### 4. Verify installation
-
-Run the full OS, toolchain, package, tool, and version check:
-
-```bash
-make check-dependencies
-```
-
-Or run quick manual version checks:
-
-```bash
-rustc --version
-cargo --version
-rustfmt --version
-cargo clippy --version
-dpkg-deb --version | head -n 1
-Xvfb -help 2>&1 | head -n 1
-shellcheck --version | head -n 2
-pre-commit --version
-lintian --version
-readelf --version | head -n 1
-zig version
-```
-
-### Ubuntu 26.04 Notes
-
-- **`.deb` compression:** Ubuntu 26.04 `dpkg-deb` defaults to `zstd`, which Astra Linux 1.7 (`dpkg` 1.19) cannot unpack. Packages must be built with `dpkg-deb --root-owner-group -Zxz`.
-- **GUI libraries (`dlopen`):** `display-inspector` uses pure-Rust `x11rb` for X11 inspection and loads GUI/GL libraries dynamically via `dlopen` only in `--gui` mode, so the `-dev` headers for X11/Wayland/OpenGL are not required to compile the CLI/GUI binary.
-- **Wayland / XWayland:** Ubuntu 26.04 starts `XWayland` lazily on demand. Automated leak tests run inside an isolated `Xvfb` display.
-
-## Automated `.deb` Releases & Versioning
-
-### Is it automated?
-
-**Yes — `.deb` releases are fully automated.** Every `push` to `main` triggers [`.github/workflows/release.yml`](.github/workflows/release.yml) (and can also be run manually via `workflow_dispatch`). No manual version bumps, commits, or Git tags are needed.
-
-To push to `main` without cutting a release, include `[skip release]` in the commit message.
-
-### How the release pipeline works
-
-1. **Minor-only auto-versioning ([`scripts/next-version.sh`](scripts/next-version.sh)):**
-   - Starts at **`0.1`** when no `v0.<N>` tag exists, then increments only the minor number (`v0.1` → `0.2`, …, `v0.9` → `0.10`), ignoring unrelated tags.
-   - Injects the version at compile time via `DISPLAY_INSPECTOR_VERSION` and into `DEBIAN/control` without creating extra commits in `main`.
-2. **Quality & E2E gate:** Runs `./scripts/check.sh --quality-only` and the `Xvfb` leak-detection suite (`cargo test --test e2e_xvfb_leaks --all-features`).
-3. **Compatible build & packaging ([`scripts/build-deb.sh`](scripts/build-deb.sh), [`scripts/verify-binary-abi.sh`](scripts/verify-binary-abi.sh)):**
-   - Cross-builds the single CLI/TUI/GUI binary with `cargo-zigbuild` targeting `x86_64-unknown-linux-gnu.2.28` (`glibc <= 2.28` for Astra Linux 1.7 compatibility).
-   - Packages with `dpkg-deb --root-owner-group -Zxz --build` (no `zstd`, which `dpkg` 1.19 in Astra Linux 1.7 cannot unpack).
-   - Verifies `ar t` members (`.xz` only), `DT_NEEDED` (no direct GUI/X11/Wayland/GL links), `GLIBC <= 2.28`, `DEBIAN/control`, and full payload layout (binary, `.desktop`, `.svg`, AppStream `.metainfo.xml`, `man` page, shell completions, docs/changelog), plus `lintian`.
-   - Builds `display-inspector-<VER>-src.tar.gz` via `git archive` and writes `SHA256SUMS`.
-4. **OS install smoke-test matrix:** Verifies checksums, `dpkg -i`, `--version`, and `--help` inside `debian:10` (Astra 1.7 ABI), `debian:12` (Astra 1.8 ABI), `ubuntu:24.04`, and `ubuntu:rolling`.
-5. **Atomic two-phase publish:** Creates a **draft** GitHub Release (`v0.<N>`), uploads `display-inspector_<VER>_amd64.deb`, `display-inspector-<VER>-src.tar.gz`, and `SHA256SUMS`, verifies all 3 assets exist, and only then publishes the release (`--draft=false --latest`).
-
-### What you need to do to get a new version
-
-1. Merge or push your changes to `main` (without `[skip release]` in the commit message).
-2. Wait for the **Release** workflow in GitHub Actions to finish (it runs checks, builds, OS matrix tests, and publishes `v0.<N>`).
-3. Download `display-inspector_<VER>_amd64.deb` (and optionally `SHA256SUMS`) from **GitHub Releases** and install it:
-
-```bash
-sudo dpkg -i display-inspector_<VER>_amd64.deb
 display-inspector --version
+man display-inspector
 ```
 
-You can also trigger a release manually from the **Actions → Release → Run workflow** button on GitHub.
-
-### Local `.deb` build commands
-
-To build and inspect a package locally (artifacts are written to gitignored `dist/`):
+### 2. Сборка из исходников
 
 ```bash
-make next-version    # Print the next auto-assigned version (e.g. 0.1)
-make deb             # Build .deb with -Zxz and run ABI/layout verification
-make src-archive     # Build source tarball and update dist/SHA256SUMS
-make verify-abi      # Check DT_NEEDED and GLIBC versions on bin/display-inspector
+./scripts/bootstrap-dev.sh
+source "$HOME/.cargo/env"   # если rustup был установлен впервые
+cargo build --release
+make deb
 ```
 
-> **Note:** A local `make deb` built on Ubuntu 24.04/26.04 links against the host `glibc` by default. For Astra Linux 1.7 compatibility (`glibc <= 2.28`), pass `ARGS="--zigbuild"` (requires `zig` and `cargo-zigbuild`):
-> ```bash
-> make deb ARGS="--zigbuild --lintian"
-> ```
+Для установки всех системных зависимостей разработки на Ubuntu 24.04 / 26.04 одной командой используйте `make install-dependencies`, а для проверки окружения — `make check-dependencies`. Для локальной сборки `.deb` с совместимостью под Astra Linux 1.7 (`glibc <= 2.28`, требуются `zig` и `cargo-zigbuild`) выполните:
+
+```bash
+make deb ARGS="--zigbuild --lintian"
+```
+
+### 3. Основные сценарии запуска
+
+```bash
+# Интерактивный TUI-список всех клиентов (ручное обновление)
+display-inspector
+
+# Мгновенный регистронезависимый поиск приложения (автообновление раз в 1 с)
+display-inspector -a firefox
+
+# Разрешение конфликтов при нескольких одноимённых клиентах
+display-inspector -a firefox --pid 12345
+display-inspector -a firefox --id 0x00400000
+
+# Разовый снимок и расширенная отладка (удобно для SSH и скриптов)
+display-inspector -a myapp --once --debug
+display-inspector --leaks-only --once
+
+# Сохранение истории мониторинга в .txt
+display-inspector -a demo --pid 12345 -o report.txt
+
+# Запуск графического интерфейса (единый бинарник, или через ярлык в меню)
+display-inspector --gui
+
+# Полный профиль ОС, графического стека, пайплайна вывода и источников данных
+display-inspector --system-info --debug
+
+# Разовая проба X11-дисплея и захват визуальных элементов (1:1 PNG)
+display-inspector --probe-display --display :99
+display-inspector -a demo --inspect-visual --dump-visual ./visual-dump
+
+# Генерация автодополнений shell (bash, zsh, fish)
+display-inspector completions bash
+```
+
+### 4. Самопроверка детектора утечек за 10 секунд (`demo-leak`)
+
+Встроенная подкоманда `demo-leak` позволяет мгновенно воспроизвести утечку и проверить её обнаружение в соседнем терминале или в `--gui`:
+
+```bash
+# Терминал 1: утечка 30 курсоров по 5 шт/с с удержанием 5 с
+display-inspector demo-leak --resource cursor --count 30 --rate 5 --hold-seconds 5
+
+# Терминал 2: наблюдение за утечкой в реальном времени
+display-inspector -a demo-leak --debug
+```
+
+Другие полезные режимы `demo-leak` (подробно — `display-inspector demo-leak --help`):
+- `--resource <cursor|pixmap|gc|window|mixed>` и `--pixmap-size 64x64`;
+- `--staircase-interval-secs <S>` — ступенчатые всплески утечки;
+- `--retain-after-exit` — вызов `SetCloseDownMode(RetainPermanent)` (утечка после выхода процесса);
+- `--inherit-fd-seconds <S>` — удержание унаследованного X11-сокета после выхода;
+- `--cleanup` — эталонный «здоровый» клиент (корректно освобождает все ресурсы);
+- `--cleanup-xid <XID>` — очистка сохранённого слота клиента.
+
+---
+
+## Режимы обновления и горячие клавиши
+
+| Параметр | Режим списка (`AppList`) | Режим выбранного приложения (`AppWatch`) |
+| --- | --- | --- |
+| Автообновление | **Выключено** (строго вручную) | **Включено**, монотонно раз в **1 с** |
+| Как обновить вручную | `r` / `F5` (или кнопка `Refresh` в GUI) | `r` / `F5` (немедленный внеочередной опрос) |
+| История записей | — | До **10 000 записей**, **новейшая всегда сверху** |
+| Формат времени | `YYYY-MM-DD HH:MM:SS` | `YYYY-MM-DD HH:MM:SS` |
+| Экспорт | — | Все записи в `.txt` (`w`/`e` или кнопка в GUI) |
+
+### Горячие клавиши TUI
+
+| Контекст | Клавиша | Действие |
+| --- | --- | --- |
+| Глобально | `q` / `Ctrl+C` | Выход (с гарантированным восстановлением терминала) |
+| Глобально | `d` | Показать / скрыть отладочную панель (`Debug Info` и тайминги) |
+| Глобально | `?` | Открыть / закрыть справку |
+| Список (`AppList`) | `r` / `F5` | Ручное обновление списка клиентов |
+| Список (`AppList`) | `↑`/`↓` (`k`/`j`), `PgUp`/`PgDn`, `Home`/`End` | Навигация по таблице |
+| Список (`AppList`) | `/` | Интерактивный поиск по имени / `WM_CLASS` / заголовку |
+| Список (`AppList`) | `l` | Фильтр «только утечки / осиротевшие» (исключает `[self]`) |
+| Список (`AppList`) | `s` / `S` | Сменить колонку сортировки / направление (`asc`/`desc`) |
+| Список (`AppList`) | `Enter` | Открыть выбранное приложение в режиме слежения (`AppWatch`) |
+| Слежение (`AppWatch`) | `Esc` / `Backspace` | Вернуться к списку приложений |
+| Слежение (`AppWatch`) | `p` / `Space` | Пауза / возобновление автообновления `1 с` |
+| Слежение (`AppWatch`) | `r` / `F5` | Внеочередной опрос прямо сейчас |
+| Слежение (`AppWatch`) | `c` | Скрыть / показать неизменившиеся снимки истории |
+| Слежение (`AppWatch`) | `X` | Удалить неизменившиеся снимки (с подтверждением) |
+| Слежение (`AppWatch`) | `w` / `e` | Экспортировать историю снимков в `.txt` |
+
+Поддержка legacy-терминалов: флаги `--color <auto|always|never>`, `--ascii` и переменная `NO_COLOR`.
+
+---
+
+## Архитектура и компоненты
+
+```mermaid
+flowchart TD
+    subgraph OS["Окружение Linux (Xorg / XWayland / Wayland / /proc)"]
+        X11["X11-сокет / XRes v1.2 / XComposite / XFixes"]
+        PROC["/proc/<pid> (stat, cmdline, fd, status)"]
+    end
+
+    subgraph Core["crates/core (display-inspector-core, без UI-зависимостей)"]
+        BE["X11Backend (pure-Rust x11rb, таймауты, AtomCache)"]
+        LEAK["LeakDetector (rolling floor + 4 post-exit сценария)"]
+        SYS["SystemDisplayProfile (ОС, стек, источники)"]
+        VIS["VisualCapture (1:1 RGBA windows/pixmaps/cursor, PNG)"]
+        FIX["fixtures (валидные/утекающие/невалидные сценарии)"]
+        SESS["SessionController & HistoryBuffer (10 000 записей, < 5 МиБ)"]
+        EXP["Export (.txt, атомарный, маскировка секретов)"]
+    end
+
+    subgraph Front["Единый бинарник src/ (display-inspector)"]
+        CLI["cli / TUI (ratatui, TerminalGuard, completions, manpage)"]
+        GUI["gui (eframe/egui + glow, dlopen + software fallback)"]
+    end
+
+    X11 --> BE
+    PROC --> BE
+    PROC --> SYS
+    X11 --> VIS
+    BE --> LEAK
+    LEAK --> SESS
+    SESS --> EXP
+    SESS --> CLI
+    SESS --> GUI
+    SYS --> CLI
+    SYS --> GUI
+    VIS --> CLI
+    VIS --> GUI
+    FIX --> CLI
+```
+
+- **`crates/core` (`display-inspector-core`):** UI-независимое ядро. Содержит конвейерный pure-Rust опрос `x11rb` (`XRes` v1.2/v1.0) с таймаутами на сокете и `AtomCache`, защиту от переиспользования PID по `(pid, starttime)` из `/proc/<pid>/stat`, маркировку собственных соединений `[self]`, детектор утечек (4 сценария post-exit и rolling floor), инспектор ОС/стека/источников (`system_info.rs`), захват визуальных элементов 1:1 RGBA + PNG-кодировщик без внешних зависимостей (`visual.rs`), а также библиотеку эталонных фикстур (`fixtures.rs`) для `demo-leak` и `test-app`. В `core` запрещены `unwrap()`/`expect()`.
+- **`SessionController` & `HistoryBuffer`:** единая логика режимов (`AppList` без автотаймера и `AppWatch` с монотонным 1-секундным тикером), компактное хранение до 10 000 записей (< 5 МиБ RAM, newest-first), скрытие/удаление неизменившихся снимков и потоковый атомарный экспорт в `.txt` с очисткой чувствительных данных.
+- **`src/cli` (CLI и TUI):** `clap`-интерфейс, разрешение конфликтов `-a` (`--pid`/`--id`), интерактивный `ratatui` TUI с `TerminalGuard` (корректное восстановление терминала при сигналах и обрыве SSH), поддержка `NO_COLOR`/`--ascii`, генерация completions (`bash`/`zsh`/`fish`) и man-страницы (`--generate-manpage <DIR>`).
+- **`src/gui` (GUI):** графический интерфейс на `eframe`/`egui` + `glow` с `dlopen`-загрузкой библиотек (0 жёстких GUI-зависимостей в `DT_NEEDED`), программным fallback для VM/RDP/VNC, встроенным кириллическим шрифтом `DejaVuSansMono.ttf`, масштабом по умолчанию 150% без горизонтального скролла, верхними вкладками («Приложения» и «Система и дисплей»), виртуализацией 10 000 строк, графиком с O(N) min/max-даунсэмплингом и визуальным инспектором элементов 1:1.
+
+### CI/CD и упаковка `.deb`
+
+- Каждый `push` в `main` (без `[skip release]` в сообщении коммита) запускает [`.github/workflows/release.yml`](.github/workflows/release.yml) (также доступен ручной запуск через `workflow_dispatch`).
+- Версия увеличивается автоматически скриптом [`scripts/next-version.sh`](scripts/next-version.sh) (`0.1` → `0.2` → … → `0.10`, только минорный номер).
+- Сборка выполняется через `cargo-zigbuild` (`glibc <= 2.28` для совместимости с Astra Linux 1.7), упаковка — через `dpkg-deb --root-owner-group -Zxz` (без `zstd`, который не поддерживается `dpkg` 1.19 в Astra 1.7).
+- Проверки [`scripts/verify-binary-abi.sh`](scripts/verify-binary-abi.sh) и матрица установки в контейнерах `debian:10`, `debian:12`, `ubuntu:24.04`, `ubuntu:rolling` гарантируют совместимость до публикации.
+- Публикация в GitHub Releases атомарна (draft → загрузка `.deb`, `-src.tar.gz`, `SHA256SUMS` → проверка → publish).
+
+Локальные команды сборки (результат сохраняется в `dist/`):
+
+```bash
+make next-version    # Показать следующую автоверсию
+make deb             # Собрать .deb (-Zxz) и проверить ABI/структуру пакета
+make src-archive     # Собрать архив исходников и обновить dist/SHA256SUMS
+make verify-abi      # Проверить DT_NEEDED и версии GLIBC у bin/display-inspector
+```
+
+### Качество и разработка
+
+```bash
+make check           # Полный прогон ./scripts/check.sh (fmt, clippy, тесты, ссылки, сборка, smoke)
+make fmt             # Автоформатирование (cargo fmt)
+make lint            # Строгий clippy (all-features и headless no-default-features)
+make test            # Все юнит- и интеграционные тесты workspace
+make install-hooks   # Подключить pre-commit хуки
+make virtual-lab-dry # Проверка матрицы виртуального стенда Docker/Podman
+```
+
+**Опциональные debug-only цели сравнения с эталонными утилитами** (не требуются для сборки, тестов, `pre-commit` и релизного `.deb`):
+
+```bash
+make check-debug-alternatives    # Статус установленных сторонних CLI-утилит
+make install-debug-alternatives  # Установить опциональные утилиты сравнения
+make compare-alternatives        # Сравнительная проверка под изолированным Xvfb
+make compare-alternatives-live   # Только чтение: сравнение на текущем DISPLAY
+```
+
+---
+
+## Troubleshooting
+
+### Ubuntu 24.04 / 26.04 (Wayland и XWayland)
+
+- **Список клиентов пуст или нет X11-сокета:** современные сессии GNOME запускают `XWayland` лениво (*on-demand*) только при старте первого X11-приложения. Запустите любое X11-приложение (или тестовый клиент) — после этого сокет в `/tmp/.X11-unix/` появится автоматически.
+- **Ошибки доступа к `XWayland`:** на Wayland куки часто лежат не в `~/.Xauthority`, а в `/run/user/$UID/.mutter-Xwaylandauth.*` (или в файлах `xauth_*`). При необходимости передайте путь явно через `XAUTHORITY=/run/user/$(id -u)/.mutter-Xwaylandauth.<...> display-inspector`.
+- **Почему не видно нативных Wayland-приложений в X11-таблице:** `XRes` видит только клиентов `Xorg`/`XWayland`. Нативные Wayland-клиенты используют свой протокол и не разделяют пространство XID; для общей картины ОС и стека используйте `display-inspector --system-info`.
+
+### Astra Linux 1.7 / 1.8 (PARSEC, ЗПС, VM)
+
+- **Не видны процессы или их `PID`/имена (PARSEC / `hidepid=2`):** при включённом `hidepid=2` на `/proc` или при работе под более низким мандатным уровнем PARSEC ядро скрывает `/proc/<pid>` чужих или более привилегированных процессов. Запускайте `display-inspector` на соответствующем уровне целостности/секретности (либо учитывайте, что X11-клиент всё равно будет отображён по XID даже без доступа к `/proc`).
+- **Запуск в режиме ЗПС (`astra-digsig-control`):** при включённой замкнутой программной среде бинарник и `.deb`-пакет должны быть подписаны доверенным корпоративным ключом вашей организации перед развёртыванием на целевых АРМ.
+- **GUI в виртуальной машине без 3D-ускорения:** `--gui` автоматически переключается на программный рендеринг (`llvmpipe`). Убедитесь, что установлен пакет `libgl1-mesa-dri`; при отсутствии графических библиотек используйте TUI или `--once`.
+
+### SSH, чужая сессия и `sudo`
+
+- По умолчанию `sudo` сбрасывает `DISPLAY` и `XAUTHORITY`. Передавайте их явно или запускайте утилиту **без `sudo`** от имени владельца графической сессии:
+
+```bash
+DISPLAY=:0 XAUTHORITY="$HOME/.Xauthority" display-inspector
+# либо при явном выборе дисплея:
+display-inspector --display :0
+```
+
+- При работе по SSH без проброса X11 используйте CLI/TUI-режим (`display-inspector --once` или `--system-info`). При проблемах с псевдографикой добавьте `--ascii` и `--color never`.
+
+---
+
+## Навигация по документации
+
+- [Архитектурная документация (`docs/architecture/README.md`)](docs/architecture/README.md)
+  - [Матрица ОС (`os-matrix.md`)](docs/architecture/os-matrix.md)
+  - [Оконные серверы и протоколы (`window-servers-and-protocols.md`)](docs/architecture/window-servers-and-protocols.md)
+  - [Выбор библиотек и альтернативы (`libraries-and-alternatives.md`)](docs/architecture/libraries-and-alternatives.md)
+  - [Риски и упаковка (`risks-and-packaging.md`)](docs/architecture/risks-and-packaging.md)
+  - [Виртуальный стенд Docker/Podman (`virtual-lab.md`)](docs/architecture/virtual-lab.md)
+  - [Отчёт паритета с альтернативами (`alternatives-parity-report.md`)](docs/architecture/alternatives-parity-report.md)
+- [План развития и задачи (`docs/plan/README.md`)](docs/plan/README.md)
