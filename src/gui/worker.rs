@@ -13,9 +13,10 @@ use std::thread::{self, JoinHandle};
 use std::time::{Duration, Instant};
 
 use display_inspector_core::{
-    current_local_timestamp, AppDetailedSnapshot, ClientListSnapshot, ConnectionTarget,
-    DisplayServerInfo, ErrorReport, ExportReport, HistoryBuffer, HistoryCompactionReport, Language,
-    SessionController, SessionMode, SystemDisplayProfile, TimestampInfo, WatchState, X11Backend,
+    current_local_timestamp, AppDetailedSnapshot, ClientListSnapshot, ClientVisualSnapshot,
+    ConnectionTarget, DisplayServerInfo, ElementLeakTracker, ErrorReport, ExportReport,
+    HistoryBuffer, HistoryCompactionReport, Language, SessionController, SessionMode,
+    SystemDisplayProfile, TimestampInfo, VisualCaptureConfig, WatchState, X11Backend,
     DEFAULT_MAX_RECORDS,
 };
 
@@ -43,6 +44,13 @@ pub enum WorkerCommand {
         path: Option<PathBuf>,
     },
     RefreshSystemProfile,
+    /// On-demand visual capture (Task 029); never issued while the visual tab is closed.
+    CaptureVisuals {
+        client_id: u32,
+        only_leaking: bool,
+    },
+    /// Resets per-client element leak attribution baseline.
+    ResetVisualTracker,
     Shutdown,
 }
 
@@ -65,6 +73,11 @@ pub enum WorkerEvent {
     },
     SystemProfileUpdated {
         profile: Box<SystemDisplayProfile>,
+    },
+    /// Result of `CaptureVisuals` (`None` when the client vanished from the server).
+    VisualCaptured {
+        client_id: u32,
+        snapshot: Option<Box<ClientVisualSnapshot>>,
     },
     Error {
         report: ErrorReport,
@@ -249,6 +262,9 @@ fn worker_loop(
     ctx: egui::Context,
 ) {
     let mut controller: Option<SessionController<X11Backend>> = None;
+    // Dedicated second connection + leak tracker for on-demand visual capture (Task 029).
+    let mut visual_backend: Option<X11Backend> = None;
+    let mut visual_tracker = ElementLeakTracker::new();
 
     // Initial manual list load on startup so the user immediately sees data.
     let _ = event_tx.try_send(WorkerEvent::Status { busy: true });
@@ -299,6 +315,54 @@ fn worker_loop(
         if let Some(cmd) = command.take() {
             match cmd {
                 WorkerCommand::Shutdown => break,
+                WorkerCommand::ResetVisualTracker => {
+                    visual_tracker = ElementLeakTracker::new();
+                }
+                WorkerCommand::CaptureVisuals {
+                    client_id,
+                    only_leaking,
+                } => {
+                    let _ = event_tx.try_send(WorkerEvent::Status { busy: true });
+                    if visual_backend.is_none() {
+                        let target = match display_spec.as_deref() {
+                            Some(spec) => ConnectionTarget::for_display(spec.to_owned()),
+                            None => ConnectionTarget::default(),
+                        };
+                        match X11Backend::connect(target) {
+                            Ok(b) => visual_backend = Some(b),
+                            Err(err) => {
+                                let report = err.to_report(lang);
+                                let _ = event_tx.try_send(WorkerEvent::Error { report });
+                            }
+                        }
+                    }
+                    if let Some(backend) = visual_backend.as_mut() {
+                        let cfg = VisualCaptureConfig {
+                            only_leaking,
+                            ..VisualCaptureConfig::default()
+                        };
+                        match backend.capture_client_visuals(client_id, &cfg, &mut visual_tracker) {
+                            Ok(snapshot) => {
+                                let _ = event_tx.try_send(WorkerEvent::VisualCaptured {
+                                    client_id,
+                                    snapshot: snapshot.map(Box::new),
+                                });
+                            }
+                            Err(err) => {
+                                // Drop the connection so the next capture reconnects cleanly.
+                                visual_backend = None;
+                                let report = err.to_report(lang);
+                                let _ = event_tx.try_send(WorkerEvent::VisualCaptured {
+                                    client_id,
+                                    snapshot: None,
+                                });
+                                let _ = event_tx.try_send(WorkerEvent::Error { report });
+                            }
+                        }
+                    }
+                    let _ = event_tx.try_send(WorkerEvent::Status { busy: false });
+                    ctx.request_repaint();
+                }
                 WorkerCommand::RefreshList => {
                     let _ = event_tx.try_send(WorkerEvent::Status { busy: true });
                     ctx.request_repaint();

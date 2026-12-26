@@ -14,6 +14,8 @@ pub mod preflight;
 pub mod theme;
 pub mod viewmodel;
 pub mod views;
+pub mod visual_view;
+pub mod visual_vm;
 pub mod worker;
 
 use std::process::ExitCode;
@@ -246,6 +248,22 @@ impl GuiApp {
                         self.vm.set_toast(msg, None, true);
                     }
                 },
+                WorkerEvent::VisualCaptured {
+                    client_id,
+                    snapshot,
+                } => {
+                    let current = self.worker.shared().lock().ok().and_then(|g| match g.mode {
+                        SessionMode::AppWatch { client_id, .. } => Some(client_id),
+                        SessionMode::AppList => None,
+                    });
+                    match snapshot {
+                        // Drop stale results for a client we no longer watch.
+                        Some(snap) if current == Some(client_id) => {
+                            self.vm.visual.set_snapshot(std::sync::Arc::new(*snap));
+                        }
+                        _ => self.vm.visual.capture_pending = false,
+                    }
+                }
                 WorkerEvent::SystemProfileUpdated { profile } => {
                     self.vm.system_profile = Some(*profile);
                 }

@@ -366,6 +366,8 @@ pub fn draw_app_list_view(
                             if ui.small_button("Inspect").clicked() {
                                 vm.selected_history_index = None;
                                 vm.watch_sub_tab = AppWatchSubTab::Overview;
+                                vm.visual.reset_for_client();
+                                actions.commands.push(WorkerCommand::ResetVisualTracker);
                                 actions.commands.push(WorkerCommand::EnterWatch {
                                     client_id: c.client_id,
                                 });
@@ -412,6 +414,7 @@ pub fn draw_app_watch_view(
             vm.selected_history_index = None;
             vm.hide_unchanged = false;
             vm.confirm_purge_unchanged = false;
+            vm.visual.reset_for_client();
             actions.commands.push(WorkerCommand::ExitWatch);
         }
 
@@ -494,9 +497,11 @@ pub fn draw_app_watch_view(
     ui.separator();
 
     if vm.watch_sub_tab == AppWatchSubTab::VisualElements {
-        draw_visual_elements_hook(ui, vm, client_id, pal);
+        super::visual_view::draw_visual_tab(ui, vm, client_id, pal, actions);
         return;
     }
+    // Closing the visual tab releases all GPU textures (0 VRAM leaks in the inspector itself).
+    vm.visual.clear_textures();
 
     let active = vm.active_record(&state.history);
     let Some((record, record_idx, is_pinned)) = active else {
@@ -533,6 +538,7 @@ pub fn draw_app_watch_view(
                     ));
                     if ui.small_button("Show leaking elements").clicked() {
                         actions.open_visual_leaks = true;
+                        vm.visual.filter = super::visual_vm::VisualFilter::Leaking;
                         vm.watch_sub_tab = AppWatchSubTab::VisualElements;
                     }
                 });
@@ -552,6 +558,7 @@ pub fn draw_app_watch_view(
                     }
                     if ui.small_button("Show leaking elements").clicked() {
                         actions.open_visual_leaks = true;
+                        vm.visual.filter = super::visual_vm::VisualFilter::Leaking;
                         vm.watch_sub_tab = AppWatchSubTab::VisualElements;
                     }
                 });
@@ -1016,36 +1023,6 @@ pub fn draw_app_watch_view(
                     }
                 }
             }
-        });
-}
-
-/// Extension hook inside `AppWatch` for Task 029 (1:1 Visual Elements & leaking objects viewer).
-fn draw_visual_elements_hook(ui: &mut Ui, vm: &GuiViewModel, client_id: u32, pal: Palette) {
-    Frame::new()
-        .fill(pal.bg_card)
-        .stroke(Stroke::new(1.0_f32, pal.border))
-        .corner_radius(CornerRadius::same(8))
-        .inner_margin(egui::Margin::same(16))
-        .show(ui, |ui| {
-            ui.heading("Visual Elements Inspector (Task 029 Hook)");
-            ui.add_space(6.0);
-            ui.label(format!(
-                "Target client: {} — core visual capture engine (`core::visual`) is already implemented.",
-                format_client_id(client_id)
-            ));
-            ui.label(
-                "Task 029 will mount the interactive window tree, 1:1 lightbox viewer, duplicate leak clusterer, and RGBA inspector directly inside this sub-tab without refactoring AppWatch.",
-            );
-            ui.add_space(8.0);
-            ui.label(
-                RichText::new(format!(
-                    "CLI preview today: display-inspector --inspect-visual --client-id {}",
-                    format_client_id(client_id)
-                ))
-                .monospace()
-                .color(pal.accent),
-            );
-            let _ = vm;
         });
 }
 
