@@ -55,9 +55,10 @@
      - клик по любой строке истории фиксирует просмотр полного разреза типов объектов на выбранную секунду (с заметной кнопкой **«Return to Live»**).
   5. **Экспорт всех записей в `.txt` (`Ctrl+S` / кнопка «Save History .txt»):**
      - использует потоковый экспорт из `core` (`005`); быстрый экспорт одним кликом в каталог по умолчанию или выбор пути с мгновенным тост-уведомлением и кнопкой копирования пути файла.
-  6. **Вкладка / панель процесса и отладки (Process & Debug Drawer):**
+  6. **Вкладка / панель процесса и отладки (Process & Debug Drawer) и точка расширения для визуального инспектора (`029`):**
      - `exe_path`, `cmdline`, `uid`, `starttime`, `VmRSS`, список окон клиента (`XID`, `Title`, `WM_CLASS`);
-     - версии расширений сервера, `poll_duration_ms`, счётчик `dropped_count` и журнал `DebugLogBuffer`.
+     - версии расширений сервера, `poll_duration_ms`, счётчик `dropped_count` и журнал `DebugLogBuffer`;
+     - предусмотреть чистый переключатель под-вкладок внутри `AppWatch` (`Обзор и ресурсы` [default] / `Визуальный обзор`), чтобы задача `029` подключала просмотр вывода окон, отдельных элементов в 1:1 и утекающих элементов без рефакторинга `AppWatch`.
 
 ### 4. Интеграция с рабочими столами Linux (Fly, GNOME, KDE, Xfce)
 - Создать валидный `packaging/display-inspector.desktop` (`Exec=display-inspector --gui`, категории `System;Monitor;Utility;`, локализованные поля `Name`/`Comment` EN + RU, `StartupWMClass=display-inspector`), векторную иконку `packaging/display-inspector.svg` и файл метаданных `packaging/io.github.display_inspector.metainfo.xml` (стандарт AppStream / Debian).

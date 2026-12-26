@@ -25,7 +25,7 @@ use x11rb::protocol::xproto::{Atom, AtomEnum, ConnectionExt as _, Window};
 use x11rb::protocol::ErrorKind as X11ErrorKind;
 use x11rb::rust_connection::{DefaultStream, PollMode, RustConnection, Stream};
 use x11rb::utils::RawFdContainer;
-use x11rb_protocol::parse_display::parse_display;
+use x11rb_protocol::parse_display::{parse_display, ConnectAddress};
 use x11rb_protocol::xauth::{get_auth, Family};
 
 use crate::error::InspectorError;
@@ -39,6 +39,9 @@ use crate::model::{
 use crate::procfs::{
     load_display_unix_socket_inodes, local_hostname, probe_process, resolve_app_name,
     ProcessDetails, ProcessProbeResult,
+};
+use crate::visual::{
+    capture_client_visuals_on_conn, ClientVisualSnapshot, ElementLeakTracker, VisualCaptureConfig,
 };
 
 /// Upper bound on cached X11 atoms per session (prevents unbounded inspector RAM growth).
@@ -327,35 +330,28 @@ impl X11Backend {
         let display_label = target.display_label();
         let timeout_ms = u64::try_from(target.io_timeout.as_millis()).unwrap_or(u64::MAX);
 
-        let parsed = parse_display(target.display.as_deref()).map_err(|err| {
-            InspectorError::DisplayConnect {
-                target: display_label.clone(),
-                detail: format!("failed to parse DISPLAY: {err}"),
-            }
-        })?;
-        let screen_num = usize::from(parsed.screen);
-        let is_local_connection =
-            parsed.host.is_empty() || parsed.host == "unix" || parsed.host == "localhost";
-
         let mut last_io_err: Option<io::Error> = None;
         let mut connected: Option<(RustConnection<TimedStream>, usize)> = None;
+        let is_local_connection: bool;
 
-        for addr in parsed.connect_instruction() {
+        if let Some(raw_unix_path) = target
+            .display
+            .as_deref()
+            .and_then(|spec| spec.strip_prefix("unix:"))
+            .filter(|path| path.starts_with('/'))
+        {
+            is_local_connection = true;
+            let addr = ConnectAddress::Socket(raw_unix_path.to_owned());
             match DefaultStream::connect(&addr) {
                 Ok((raw_stream, (family, address))) => {
                     let stream = TimedStream::new(raw_stream, target.io_timeout);
-                    let (auth_name, auth_data) = load_xauth_credentials(
-                        target.xauthority.as_deref(),
-                        family,
-                        &address,
-                        parsed.display,
-                    )?;
+                    let (auth_name, auth_data) =
+                        load_xauth_credentials(target.xauthority.as_deref(), family, &address, 0)?;
                     match RustConnection::connect_to_stream_with_auth_info(
-                        stream, screen_num, auth_name, auth_data,
+                        stream, 0, auth_name, auth_data,
                     ) {
                         Ok(conn) => {
-                            connected = Some((conn, screen_num));
-                            break;
+                            connected = Some((conn, 0));
                         }
                         Err(err) => {
                             return Err(map_connect_error(err, &display_label, timeout_ms));
@@ -364,6 +360,44 @@ impl X11Backend {
                 }
                 Err(err) => {
                     last_io_err = Some(err);
+                }
+            }
+        } else {
+            let parsed = parse_display(target.display.as_deref()).map_err(|err| {
+                InspectorError::DisplayConnect {
+                    target: display_label.clone(),
+                    detail: format!("failed to parse DISPLAY: {err}"),
+                }
+            })?;
+            let screen_num = usize::from(parsed.screen);
+            is_local_connection =
+                parsed.host.is_empty() || parsed.host == "unix" || parsed.host == "localhost";
+
+            for addr in parsed.connect_instruction() {
+                match DefaultStream::connect(&addr) {
+                    Ok((raw_stream, (family, address))) => {
+                        let stream = TimedStream::new(raw_stream, target.io_timeout);
+                        let (auth_name, auth_data) = load_xauth_credentials(
+                            target.xauthority.as_deref(),
+                            family,
+                            &address,
+                            parsed.display,
+                        )?;
+                        match RustConnection::connect_to_stream_with_auth_info(
+                            stream, screen_num, auth_name, auth_data,
+                        ) {
+                            Ok(conn) => {
+                                connected = Some((conn, screen_num));
+                                break;
+                            }
+                            Err(err) => {
+                                return Err(map_connect_error(err, &display_label, timeout_ms));
+                            }
+                        }
+                    }
+                    Err(err) => {
+                        last_io_err = Some(err);
+                    }
                 }
             }
         }
@@ -517,6 +551,32 @@ impl X11Backend {
     #[must_use]
     pub fn atom_cache_len(&self) -> usize {
         self.atom_cache.len()
+    }
+
+    /// Captures visual output (windows, offscreen/orphaned pixmaps, active cursor) and element
+    /// leak attributions for `client_id` on demand.
+    pub fn capture_client_visuals(
+        &mut self,
+        client_id: u32,
+        config: &VisualCaptureConfig,
+        tracker: &mut ElementLeakTracker,
+    ) -> Result<Option<ClientVisualSnapshot>, InspectorError> {
+        let Some(detail) = self.poll_client_detail(client_id)? else {
+            return Ok(None);
+        };
+        let elapsed_secs = self.started_at.elapsed().as_secs();
+        let snap = capture_client_visuals_on_conn(
+            &self.conn,
+            self.root_window,
+            self.extensions.supports_xres_1_2(),
+            self.extensions.has_xfixes,
+            &detail.summary,
+            Some(&detail),
+            config,
+            tracker,
+            elapsed_secs,
+        );
+        Ok(Some(snap))
     }
 
     fn timeout_ms(&self) -> u64 {

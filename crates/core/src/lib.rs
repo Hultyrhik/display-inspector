@@ -11,21 +11,30 @@
 //! - [`procfs`]: safe Linux `/proc` inspection, PID-reuse protection, and container/app naming.
 //! - [`leak`]: multi-level post-exit and rolling-floor resource leak detector.
 //! - [`backend`]: [`DisplayBackend`] trait, pipelined [`X11Backend`], and [`MockBackend`].
+//! - [`fixtures`]: reproducible valid, leaking, and invalid/fault test application scenarios.
+//! - [`visual`]: pure-Rust 1:1 RGBA visual element capture, leak attribution, and PNG export.
 
 pub mod backend;
 pub mod error;
+pub mod fixtures;
 pub mod i18n;
 pub mod leak;
 pub mod logging;
 pub mod model;
 pub mod procfs;
 pub mod system_info;
+pub mod visual;
 
 pub use backend::{
     is_transient_x11_error, select_client_pid, AtomCache, DisplayBackend, MockBackend, ResolvedPid,
     X11Backend, MAX_ATOM_CACHE_ENTRIES,
 };
 pub use error::{ErrorCode, ErrorReport, InspectorError};
+pub use fixtures::{
+    cleanup_retained_client, generate_test_pattern_bgra, run_blackhole_timeout_probe, run_test_app,
+    sanitize_display_text, TestAppCategory, TestAppConfig, TestAppRunSummary, TestAppScenario,
+    DEFAULT_MAX_HOLD_MS, DEFAULT_MAX_OBJECTS, DEFAULT_MAX_PIXMAP_BYTES,
+};
 pub use i18n::{t, Language, TextKey};
 pub use leak::{
     format_bytes_compact, LeakAssessment, LeakDetector, LeakDetectorConfig, SensitivityProfile,
@@ -54,6 +63,14 @@ pub use system_info::{
     GraphicsOutputsInfo, InfoCategory, LibraryProbeInfo, MonitorConnectorInfo, OsPlatformInfo,
     PipelineStage, PrimaryDisplayMethod, SecurityContextInfo, SourceAccessStatus,
     SystemDisplayProfile,
+};
+pub use visual::{
+    capture_client_visuals_on_conn, cluster_duplicate_visuals, decode_xfixes_cursor_argb_to_rgba,
+    decode_zpixmap_to_rgba, encode_rgba_to_png, CaptureMethod, CapturedImage, ClientVisualSnapshot,
+    DuplicateVisualCluster, ElementGeometry, ElementLeakState, ElementLeakTracker,
+    PixelContentSummary, VisualCaptureConfig, VisualCaptureStats, VisualCaptureStatus,
+    VisualElementEntry, ZPixmapLayout, DEFAULT_MAX_CAPTURE_DIMENSION,
+    DEFAULT_MAX_ELEMENTS_PER_CAPTURE, DEFAULT_MAX_ELEMENT_BYTES,
 };
 
 /// Environment variable injected by release CI (task 008) to stamp versions like `0.1`, `0.2`.

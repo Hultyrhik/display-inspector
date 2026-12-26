@@ -1,0 +1,23 @@
+# Ubuntu 24.04 LTS (glibc 2.39) + Xorg dummy + Xvfb + Xvnc + Weston headless + XWayland
+FROM ubuntu:24.04
+
+RUN apt-get update \
+    && DEBIAN_FRONTEND=noninteractive apt-get install -y --no-install-recommends \
+        ca-certificates \
+        xvfb \
+        xauth \
+        xserver-xorg-core \
+        xserver-xorg-video-dummy \
+        xserver-xorg-input-void \
+        tigervnc-standalone-server \
+        weston \
+        xwayland \
+        procps \
+    && rm -rf /var/lib/apt/lists/*
+
+COPY xorg-dummy.conf /opt/virtual-lab/xorg-dummy.conf
+COPY entrypoint-matrix.sh /opt/virtual-lab/entrypoint-matrix.sh
+RUN chmod +x /opt/virtual-lab/entrypoint-matrix.sh
+
+ENV VIRTUAL_OS_TAG=ubuntu24
+ENTRYPOINT ["/opt/virtual-lab/entrypoint-matrix.sh"]

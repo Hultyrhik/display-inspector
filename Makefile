@@ -1,4 +1,4 @@
-.PHONY: check fmt lint test build build-dev smoke run-latest deb install-hooks install-dependencies check-dependencies
+.PHONY: check fmt lint test build build-dev smoke local-matrix virtual-lab virtual-lab-dry virtual-lab-x11 virtual-lab-wayland run-latest deb install-hooks install-dependencies check-dependencies
 
 SUDO := $(shell if [ "$$(id -u)" -ne 0 ]; then echo sudo; fi)
 CARGO := $(shell if command -v cargo >/dev/null 2>&1; then echo cargo; elif [ -x "$$HOME/.cargo/bin/cargo" ]; then echo "$$HOME/.cargo/bin/cargo"; else echo cargo; fi)
@@ -55,6 +55,21 @@ build-dev:
 
 smoke:
 	./scripts/smoke-run.sh
+
+local-matrix:
+	./scripts/local-matrix.sh
+
+virtual-lab:
+	./scripts/virtual-lab.sh
+
+virtual-lab-dry:
+	./scripts/virtual-lab.sh --dry-run
+
+virtual-lab-x11:
+	./scripts/virtual-lab.sh --server xvfb,xorg-dummy,xvnc
+
+virtual-lab-wayland:
+	./scripts/virtual-lab.sh --os debian12,ubuntu24,ubuntu26 --server wayland-weston
 
 run-latest:
 	./bin/display-inspector

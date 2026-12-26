@@ -1,0 +1,23 @@
+# Ubuntu 26.04 LTS (glibc 2.40+, Wayland + XWayland on-demand) + Xorg dummy + Xvfb + Xvnc + Weston headless
+FROM ubuntu:26.04
+
+RUN apt-get update \
+    && DEBIAN_FRONTEND=noninteractive apt-get install -y --no-install-recommends \
+        ca-certificates \
+        xvfb \
+        xauth \
+        xserver-xorg-core \
+        xserver-xorg-video-dummy \
+        xserver-xorg-input-void \
+        tigervnc-standalone-server \
+        weston \
+        xwayland \
+        procps \
+    && rm -rf /var/lib/apt/lists/*
+
+COPY xorg-dummy.conf /opt/virtual-lab/xorg-dummy.conf
+COPY entrypoint-matrix.sh /opt/virtual-lab/entrypoint-matrix.sh
+RUN chmod +x /opt/virtual-lab/entrypoint-matrix.sh
+
+ENV VIRTUAL_OS_TAG=ubuntu26
+ENTRYPOINT ["/opt/virtual-lab/entrypoint-matrix.sh"]

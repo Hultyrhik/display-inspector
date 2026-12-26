@@ -169,7 +169,7 @@ PYEOF
 echo "==> [6/${TOTAL_STEPS}] shellcheck"
 if command -v shellcheck >/dev/null 2>&1; then
   shell_targets=()
-  for f in scripts/*.sh .githooks/*; do
+  for f in scripts/*.sh tests/virtual-lab/*.sh .githooks/*; do
     if [[ -f "$f" ]]; then
       shell_targets+=("$f")
     fi
@@ -180,6 +180,11 @@ if command -v shellcheck >/dev/null 2>&1; then
   fi
 else
   echo "  shellcheck not installed — skipping."
+fi
+
+if [[ -x "${ROOT_DIR}/scripts/virtual-lab.sh" ]]; then
+  "${ROOT_DIR}/scripts/virtual-lab.sh" --dry-run >/dev/null
+  echo "  virtual-lab dry-run validation passed."
 fi
 
 if [[ "$QUALITY_ONLY" -eq 0 ]]; then

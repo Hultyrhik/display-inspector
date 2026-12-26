@@ -92,4 +92,9 @@ if [[ "$HELP_OUT" == *"--system-info"* ]]; then
   echo "  [OK] --system-info --debug ($(printf '%s\n' "$SYS_OUT" | wc -l | tr -d '[:space:]') lines)"
 fi
 
+# 6. Local-host environment matrix (valid/leaking/invalid apps + all available local servers)
+if [[ -x "${ROOT_DIR}/scripts/local-matrix.sh" ]]; then
+  "${ROOT_DIR}/scripts/local-matrix.sh"
+fi
+
 echo "  Smoke checks passed."
