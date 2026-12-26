@@ -30,4 +30,5 @@
 - [ ] Юнит-тесты парсера `fdinfo` на реальных фикстурах `i915`, `xe`, `amdgpu`, `nouveau`, `virtio_gpu`, `anon_inode:dmabuf` (с дедупликацией одинаковых `inode`!) и на старом формате `fdinfo` ядер Debian 10 / Astra 1.7.
 - [ ] Корректная обработка `EACCES` / `ENOENT` и распознавание нативных Wayland-клиентов в тестовом окружении сокетов.
 - [ ] На сессии Wayland (Ubuntu 24.04 / 26.04) `display-inspector` видит как XWayland, так и нативные Wayland-приложения пользователя.
+- [ ] Метрики DRM/Wayland/FD перепроверены с `drm_info`, `modetest`, `wayland-info` и `lsof` (при наличии) через `make compare-alternatives` (задачи `030`–`032`, DRY).
 - [ ] Все проверки `./scripts/check.sh` проходят без ошибок.

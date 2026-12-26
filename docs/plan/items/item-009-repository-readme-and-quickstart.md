@@ -28,7 +28,7 @@
    - `cli` / TUI (`ratatui`, защита терминала при сигналах/обрыве SSH, `NO_COLOR`/`--ascii`, completions, manpage);
    - `gui` (`dlopen`-загрузка без жёстких `.so` зависимостей для CLI, software-fallback для VM/RDP/VNC, встроенная кириллица, графики и виртуализация 10 000 строк);
    - `CI/CD & Packaging` (автоинкремент `0.1` → `0.2` → …, `.deb` со сжатием `xz` и гейтом `GLIBC <= 2.28`, `SHA256SUMS`, атомарные GitHub Releases);
-   - качество и разработка (`make check`, `./scripts/check.sh`, pre-commit хуки).
+   - качество и разработка (`make check`, `./scripts/check.sh`, pre-commit хуки, опциональные debug-only цели сравнения с альтернативами `make install-debug-alternatives`, `make check-debug-alternatives`, `make compare-alternatives` из задач `030`–`032` — не требуются для сборки и `.deb`).
 5. **Практический раздел Troubleshooting (реальные сценарии эксплуатации):**
    - **Ubuntu 24.04 / 26.04 Wayland:** ленивый старт `XWayland on-demand`, пути куки `/run/user/$UID/.mutter-Xwaylandauth.*` и отличие нативных Wayland-клиентов от XWayland-клиентов;
    - **Astra Linux 1.7 / 1.8:** мандатные уровни **PARSEC** (почему процессы более высокого уровня секретности/целостности или при `hidepid=2` скрыты ядром), работа в режиме **ЗПС (`astra-digsig-control`)** и подпись пакета корпоративным ключом, запуск GUI в виртуальных машинах без 3D-ускорения;

@@ -16,6 +16,7 @@
      4. **Возможности оконного сервера:** пробный опрос доступного дисплея — тип сервера (`Xorg`, `XWayland`, `Xvnc`, `Xrdp`), версии `XRes` (`v1.2` полная точность байтов vs `v1.0` деградация), доступность `RECORD`, `RandR`, `MIT-SHM`, `XFixes`, загрузка слотов `MaxClients` и задержка round-trip в мс.
      5. **Доступность GPU / DRM / Wayland метрик:** проверка чтения `/proc/self/fdinfo` и наличия полей `drm-memory-*` / `anon_inode:dmabuf` на текущем ядре и видеодрайвере.
      6. **Готовность графического режима (`--gui` pre-flight без открытия окна):** проверка `dlopen`-доступности системных библиотек (`libX11` / `libwayland-client`, `libxkbcommon`, `libEGL` / `libGL` или software fallback) и наличия кириллических шрифтов.
+     7. **Опциональные debug-утилиты сравнения (строго `[INFO]`, никогда не `[WARN]`/`[FAIL]`):** краткая строка о наличии `xrestop`/`x11-utils`/`xrandr`/`lsof`/`drm_info`/`wayland-info` с подсказкой `make install-debug-alternatives` и `make compare-alternatives` (переиспользование реестра из задачи `030`).
 2. **CLI и GUI представление:**
    - `display-inspector doctor` — наглядный цветной (с поддержкой `NO_COLOR`/`--ascii`) чек-лист с итоговым резюме (`Environment Ready`, `Ready with Warnings (degraded features)`, `Action Required`) и точными шагами исправления для каждого `[WARN]` / `[FAIL]`.
    - `display-inspector doctor --format json` — структурированный JSON-вывод для автотестов упаковки `.deb` и корпоративных скриптов техподдержки, а также автоматическое включение вывода `doctor` в `--export-bundle` (задача `017`).
