@@ -156,10 +156,13 @@ pub fn run(args: &[String], lang: Language) -> ExitCode {
         return run_inspect_visual(
             cli.display.clone(),
             cli.xauthority.clone(),
+            cli.app.clone(),
+            cli.pid,
             cli.id,
             cli.dump_visual.as_deref(),
             cli.leaks_only,
             cli.debug,
+            resolve_ascii_from_env(cli.ascii),
             lang,
         );
     }
@@ -816,13 +819,17 @@ fn run_probe_display(
     ExitCode::SUCCESS
 }
 
+#[allow(clippy::too_many_arguments)]
 fn run_inspect_visual(
     display: Option<String>,
     xauthority: Option<std::path::PathBuf>,
+    app: Option<String>,
+    pid: Option<u32>,
     client_id: Option<u32>,
     dump_dir: Option<&Path>,
     only_leaking: bool,
     debug: bool,
+    ascii: bool,
     lang: Language,
 ) -> ExitCode {
     let target = build_connection_target(display.as_deref(), xauthority.as_deref());
@@ -835,9 +842,59 @@ fn run_inspect_visual(
         }
     };
 
-    let selected_id = match client_id {
-        Some(id) => id,
-        None => match backend.poll_clients() {
+    let selected_id = match (client_id, app.as_deref(), pid) {
+        (Some(id), None, None) => id,
+        (_, Some(_), _) | (_, _, Some(_)) => {
+            let snap = match backend.poll_clients() {
+                Ok(s) => s,
+                Err(err) => {
+                    let report = err.to_report(lang);
+                    let _ = write_stderr_safe(&report.format_human(lang, debug));
+                    return ExitCode::FAILURE;
+                }
+            };
+            let query = AppMatchQuery {
+                name: app.clone(),
+                pid,
+                client_id,
+            };
+            let label = query
+                .name
+                .clone()
+                .or_else(|| query.pid.map(|p| format!("pid:{p}")))
+                .or_else(|| query.client_id.map(format_client_id))
+                .unwrap_or_default();
+            match match_app_in_snapshot(&snap, &query) {
+                AppMatchOutcome::Single(idx) => snap.clients[idx].client_id,
+                AppMatchOutcome::Conflict(indices) => {
+                    let stderr = std::io::stderr();
+                    let mut err_handle = stderr.lock();
+                    let _ = write_conflict_table(&mut err_handle, &label, &snap, &indices, ascii);
+                    let _ = err_handle.flush();
+                    return ExitCode::from(2);
+                }
+                AppMatchOutcome::NotFound {
+                    suggestions,
+                    wayland_active,
+                    wayland_processes,
+                } => {
+                    let stderr = std::io::stderr();
+                    let mut err_handle = stderr.lock();
+                    let _ = write_not_found_report(
+                        &mut err_handle,
+                        &label,
+                        &suggestions,
+                        wayland_active,
+                        &wayland_processes,
+                        lang,
+                        debug,
+                    );
+                    let _ = err_handle.flush();
+                    return ExitCode::from(2);
+                }
+            }
+        }
+        (None, None, None) => match backend.poll_clients() {
             Ok(snap) => match snap
                 .clients
                 .iter()
