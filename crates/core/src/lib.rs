@@ -6,15 +6,25 @@
 //! - [`error`]: structured 3-block [`InspectorError`] / [`ErrorReport`].
 //! - [`logging`]: TUI-safe in-memory [`DebugLogBuffer`] (`tracing` subscriber).
 //! - [`i18n`]: compile-time checked `RU`/`EN` localization keys.
+//! - [`system_info`]: OS, display-stack, output-pipeline, and data-source provenance inspector.
 
 pub mod error;
 pub mod i18n;
 pub mod logging;
+pub mod system_info;
 
 pub use error::{ErrorCode, ErrorReport, InspectorError};
 pub use i18n::{t, Language, TextKey};
 pub use logging::{
     init_logging, DebugLogBuffer, LogEntry, LogLevel, RingLogSubscriber, DEFAULT_LOG_CAPACITY,
+};
+pub use system_info::{
+    redact_sensitive_cmdline, AuthFileCandidate, DataSourceKind, DataSourceRecord,
+    DataSourcesSummary, DisplayPipelineSummary, DisplayProcessInfo, DisplayProcessRole,
+    DisplaySocketInfo, DisplaySocketKind, DisplayStackInfo, FramebufferInfo, GpuAdapterInfo,
+    GraphicsOutputsInfo, InfoCategory, LibraryProbeInfo, MonitorConnectorInfo, OsPlatformInfo,
+    PipelineStage, PrimaryDisplayMethod, SecurityContextInfo, SourceAccessStatus,
+    SystemDisplayProfile,
 };
 
 /// Environment variable injected by release CI (task 008) to stamp versions like `0.1`, `0.2`.

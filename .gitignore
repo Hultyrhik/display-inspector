@@ -19,6 +19,9 @@ rustc-ice-*.txt
 # Local agent checkpoints and scratch files
 .agents/tmp/
 
+# Latest locally compiled binary directory (auto-overwritten on each build)
+bin/
+
 # Packaging and release artifacts
 dist/
 *.deb

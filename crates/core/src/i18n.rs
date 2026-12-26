@@ -341,10 +341,10 @@ pub const fn t(lang: Language, key: TextKey) -> &'static str {
             "Этот бинарник собран без feature 'gui' (headless CLI-сборка)."
         }
         (Language::En, TextKey::UsageHint) => {
-            "Usage: display-inspector [--gui] [--debug] [--log-file <PATH>] [--version] [--help]"
+            "Usage: display-inspector [--gui] [--system-info] [--debug] [--log-file <PATH>] [--version] [--help]"
         }
         (Language::Ru, TextKey::UsageHint) => {
-            "Использование: display-inspector [--gui] [--debug] [--log-file <PATH>] [--version] [--help]"
+            "Использование: display-inspector [--gui] [--system-info] [--debug] [--log-file <PATH>] [--version] [--help]"
         }
     }
 }

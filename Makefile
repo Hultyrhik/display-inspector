@@ -1,4 +1,4 @@
-.PHONY: check fmt lint test build deb install-hooks install-dependencies check-dependencies
+.PHONY: check fmt lint test build build-dev smoke run-latest deb install-hooks install-dependencies check-dependencies
 
 SUDO := $(shell if [ "$$(id -u)" -ne 0 ]; then echo sudo; fi)
 CARGO := $(shell if command -v cargo >/dev/null 2>&1; then echo cargo; elif [ -x "$$HOME/.cargo/bin/cargo" ]; then echo "$$HOME/.cargo/bin/cargo"; else echo cargo; fi)
@@ -48,7 +48,16 @@ test:
 	$(CARGO) test --workspace --all-targets --all-features
 
 build:
-	$(CARGO) build --release --all-features
+	./scripts/build-latest.sh release
+
+build-dev:
+	./scripts/build-latest.sh debug
+
+smoke:
+	./scripts/smoke-run.sh
+
+run-latest:
+	./bin/display-inspector
 
 deb:
 	@echo "Note: .deb packaging (glibc <= 2.28, dpkg-deb --root-owner-group -Zxz) will be implemented in task 008."

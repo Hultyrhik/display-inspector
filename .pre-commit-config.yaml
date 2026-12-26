@@ -1,9 +1,21 @@
 repos:
   - repo: local
     hooks:
-      - id: display-inspector-check
+      - id: display-inspector-quality
         name: display-inspector quality suite (fmt, clippy, test, hygiene, shellcheck)
-        entry: ./scripts/check.sh
+        entry: ./scripts/check.sh --quality-only
+        language: system
+        pass_filenames: false
+        always_run: true
+      - id: display-inspector-compile
+        name: display-inspector compile latest binary (bin/display-inspector)
+        entry: ./scripts/build-latest.sh
+        language: system
+        pass_filenames: false
+        always_run: true
+      - id: display-inspector-smoke-run
+        name: display-inspector smoke-run compiled binary
+        entry: ./scripts/smoke-run.sh
         language: system
         pass_filenames: false
         always_run: true

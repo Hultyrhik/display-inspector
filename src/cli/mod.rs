@@ -4,7 +4,8 @@ use std::path::PathBuf;
 use std::process::ExitCode;
 
 use display_inspector_core::{
-    app_version, init_logging, t, InspectorError, Language, LogLevel, TextKey, DEFAULT_LOG_CAPACITY,
+    app_version, init_logging, t, InspectorError, Language, LogLevel, SystemDisplayProfile,
+    TextKey, DEFAULT_LOG_CAPACITY,
 };
 
 #[derive(Debug, Default, PartialEq, Eq)]
@@ -12,6 +13,7 @@ struct ParsedArgs {
     show_help: bool,
     show_version: bool,
     gui: bool,
+    system_info: bool,
     debug: bool,
     log_file: Option<PathBuf>,
 }
@@ -24,6 +26,7 @@ fn parse_args(args: &[String]) -> Result<ParsedArgs, InspectorError> {
             "-h" | "--help" => parsed.show_help = true,
             "-V" | "--version" => parsed.show_version = true,
             "--gui" => parsed.gui = true,
+            "--system-info" => parsed.system_info = true,
             "--debug" => parsed.debug = true,
             "--log-file" => {
                 let value = iter.next().ok_or_else(|| InspectorError::Config {
@@ -103,6 +106,18 @@ pub fn run(args: &[String], lang: Language) -> ExitCode {
         }
     }
 
+    if parsed.system_info {
+        let profile = SystemDisplayProfile::collect();
+        print!("{}", profile.format_human(lang, parsed.debug));
+        if parsed.debug {
+            println!("--- {} ---", t(lang, TextKey::DebugPanelTitle));
+            for entry in log_buffer.snapshot_newest_first() {
+                println!("{}", entry.format_line());
+            }
+        }
+        return ExitCode::SUCCESS;
+    }
+
     println!("{}", t(lang, TextKey::CliScaffoldReady));
     if parsed.debug {
         println!("--- {} ---", t(lang, TextKey::DebugPanelTitle));
@@ -124,8 +139,16 @@ mod tests {
 
     #[test]
     fn parses_supported_flags() {
-        let parsed = parse_args(&s(&["--gui", "--debug", "--log-file", "/tmp/di.log"])).unwrap();
+        let parsed = parse_args(&s(&[
+            "--gui",
+            "--system-info",
+            "--debug",
+            "--log-file",
+            "/tmp/di.log",
+        ]))
+        .unwrap();
         assert!(parsed.gui);
+        assert!(parsed.system_info);
         assert!(parsed.debug);
         assert_eq!(parsed.log_file, Some(PathBuf::from("/tmp/di.log")));
     }

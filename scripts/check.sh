@@ -3,29 +3,50 @@ set -euo pipefail
 
 # Unified repository quality check suite for display-inspector.
 # Runs formatting, strict clippy (all-features and headless no-default-features),
-# unit tests, file/config/link hygiene checks, and shellcheck.
+# unit tests, file/config/link hygiene checks, shellcheck, and (unless
+# --quality-only is passed) compiles the latest binary into `bin/display-inspector`
+# and executes the smoke-run suite against it.
 
 ROOT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
 cd "$ROOT_DIR"
+
+QUALITY_ONLY=0
+for arg in "$@"; do
+  case "$arg" in
+    --quality-only)
+      QUALITY_ONLY=1
+      ;;
+    *)
+      echo "ERROR: unknown argument to check.sh: ${arg}" >&2
+      exit 2
+      ;;
+  esac
+done
 
 CARGO_BIN="${HOME}/.cargo/bin"
 if ! command -v cargo >/dev/null 2>&1 && [[ -x "${CARGO_BIN}/cargo" ]]; then
   export PATH="${CARGO_BIN}:${PATH}"
 fi
 
-echo "==> [1/6] cargo fmt --all -- --check"
+if [[ "$QUALITY_ONLY" -eq 1 ]]; then
+  TOTAL_STEPS=6
+else
+  TOTAL_STEPS=8
+fi
+
+echo "==> [1/${TOTAL_STEPS}] cargo fmt --all -- --check"
 cargo fmt --all -- --check
 
-echo "==> [2/6] cargo clippy --workspace --all-targets --all-features -- -D warnings"
+echo "==> [2/${TOTAL_STEPS}] cargo clippy --workspace --all-targets --all-features -- -D warnings"
 cargo clippy --workspace --all-targets --all-features -- -D warnings
 
-echo "==> [3/6] cargo clippy --all-targets --no-default-features -- -D warnings"
+echo "==> [3/${TOTAL_STEPS}] cargo clippy --all-targets --no-default-features -- -D warnings"
 cargo clippy --all-targets --no-default-features -- -D warnings
 
-echo "==> [4/6] cargo test --workspace --all-targets --all-features"
+echo "==> [4/${TOTAL_STEPS}] cargo test --workspace --all-targets --all-features"
 cargo test --workspace --all-targets --all-features
 
-echo "==> [5/6] File hygiene, config syntax, and Markdown link checks"
+echo "==> [5/${TOTAL_STEPS}] File hygiene, config syntax, and Markdown link checks"
 python3 - <<'PYEOF'
 import json
 import pathlib
@@ -145,7 +166,7 @@ yaml_note = "checked" if yaml is not None else "skipped (PyYAML not installed)"
 print(f"  Hygiene checks passed for {len(paths)} tracked/untracked files (YAML syntax: {yaml_note}).")
 PYEOF
 
-echo "==> [6/6] shellcheck"
+echo "==> [6/${TOTAL_STEPS}] shellcheck"
 if command -v shellcheck >/dev/null 2>&1; then
   shell_targets=()
   for f in scripts/*.sh .githooks/*; do
@@ -159,6 +180,14 @@ if command -v shellcheck >/dev/null 2>&1; then
   fi
 else
   echo "  shellcheck not installed — skipping."
+fi
+
+if [[ "$QUALITY_ONLY" -eq 0 ]]; then
+  echo "==> [7/${TOTAL_STEPS}] Compile and publish latest binary (bin/display-inspector)"
+  "${ROOT_DIR}/scripts/build-latest.sh"
+
+  echo "==> [8/${TOTAL_STEPS}] Smoke-run compiled binary (bin/display-inspector)"
+  "${ROOT_DIR}/scripts/smoke-run.sh"
 fi
 
 echo "All checks passed."
