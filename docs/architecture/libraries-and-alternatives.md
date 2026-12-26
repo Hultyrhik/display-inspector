@@ -16,6 +16,8 @@
 | **`drm_info` / `nvtop`** | Отличная диагностика возможностей GPU и загрузки/VRAM. | Не связаны с X11 XID, `Cursor`/`Pixmap`/`GC` и post-exit утечками оконного сервера. | Формат метрик DRM `fdinfo` (`vram`/`gtt`/`system`) и разделение по драйверам (`016`). |
 
 > **Debug-only установка альтернатив (`030`):** перечисленные эталонные CLI-утилиты (`xrestop`, `x11-utils`, `x11-xserver-utils`, `lsof`, `mesa-utils`, `libdrm-tests`, `drm-info`, `wayland-utils`, `xtrace`, `wmctrl`, `xdotool`, `vulkan-tools`) **не входят** в обязательные зависимости (`make install-dependencies`), `pre-commit` или состав `.deb`-пакета. Для локального сравнения выводов (задача `031`) используются исключительно опциональные цели: `make check-debug-alternatives` и `make install-debug-alternatives` (обёртки над `scripts/debug-alternatives.sh`, безопасно пропускающие пакеты, отсутствующие в репозитории ОС).
+>
+> **Проверенный паритет (`031` / `032`):** см. [alternatives-parity-report.md](alternatives-parity-report.md). На изолированном `Xvfb` и живой сессии XWayland (`:0`) подтверждён `MATCH=7 | DIFF=0 | GAP=0 | ERROR=0` против `xlsclients`, `xwininfo`, `xprop`, `xdpyinfo`, `xlsatoms`, `xrandr` и `lsof` (точное совпадение памяти пиксмапов `64.0 KiB` / `16.0 KiB`, корректное определение `Xvfb` по `/tmp/.X<N>-lock` + `/proc/<pid>/comm`, прозрачный debug-вывод `ref_count`/`use_count`/`cross_references` и алиасов DRM↔RandR `card1-HDMI-A-1` ↔ `HDMI-1`).
 
 ---
 

@@ -506,11 +506,15 @@ impl X11Backend {
         };
 
         let vendor = String::from_utf8_lossy(&conn.setup().vendor).into_owned();
+        let env_display = env::var("DISPLAY").ok();
+        let effective_display = target.display.as_deref().or(env_display.as_deref());
+        let server_comm = detect_local_x_server_comm(effective_display, is_local_connection);
         let server_kind = detect_display_server_kind(
             &vendor,
             env::var("WAYLAND_DISPLAY").ok().as_deref(),
             env::var("XDG_SESSION_TYPE").ok().as_deref(),
-            target.display.as_deref(),
+            effective_display,
+            server_comm.as_deref(),
         );
 
         tracing::info!(
@@ -828,11 +832,18 @@ impl X11Backend {
         let timeout_ms = self.timeout_ms();
         let supports_v1_2 = self.extensions.supports_xres_1_2();
 
+        struct ResourceSizeReport {
+            bytes_by_atom: HashMap<u32, u64>,
+            max_ref_count: u32,
+            total_use_count: u64,
+            cross_references: u64,
+        }
+
         struct RawClientData {
             client: XResClient,
             counts_by_atom: Vec<(u32, u64)>,
             pixmap_bytes: u64,
-            bytes_by_atom: Option<HashMap<u32, u64>>,
+            resource_sizes: Option<ResourceSizeReport>,
         }
 
         // Scope all X11 request cookies so immutable borrows of `self.conn` end before
@@ -937,17 +948,31 @@ impl X11Backend {
                     Err(err) => return Err(map_reply_error(err, &display_label, timeout_ms)),
                 };
 
-                let bytes_by_atom = match c_bytes {
+                let resource_sizes = match c_bytes {
                     Some(cookie) => match cookie.reply() {
                         Ok(reply) => {
                             let mut by_atom: HashMap<u32, u64> = HashMap::new();
+                            let mut max_ref_count: u32 = 0;
+                            let mut total_use_count: u64 = 0;
+                            let mut cross_references: u64 = 0;
                             for size_val in reply.sizes {
                                 let atom = size_val.size.spec.type_;
                                 all_atoms.insert(atom);
                                 let entry = by_atom.entry(atom).or_insert(0);
                                 *entry = entry.saturating_add(u64::from(size_val.size.bytes));
+                                max_ref_count = max_ref_count.max(size_val.size.ref_count);
+                                total_use_count = total_use_count
+                                    .saturating_add(u64::from(size_val.size.use_count));
+                                let xrefs = u64::from(size_val.num_cross_references())
+                                    .max(size_val.cross_references.len() as u64);
+                                cross_references = cross_references.saturating_add(xrefs);
                             }
-                            Some(by_atom)
+                            Some(ResourceSizeReport {
+                                bytes_by_atom: by_atom,
+                                max_ref_count,
+                                total_use_count,
+                                cross_references,
+                            })
                         }
                         Err(err) if is_transient_x11_error(&err) => {
                             warnings.push(format!(
@@ -971,7 +996,7 @@ impl X11Backend {
                     client,
                     counts_by_atom,
                     pixmap_bytes: pix_bytes,
-                    bytes_by_atom,
+                    resource_sizes,
                 });
             }
 
@@ -1071,6 +1096,7 @@ impl X11Backend {
 
             // Aggregate resource counts & bytes by normalized `ResourceKind`.
             let mut by_kind: BTreeMap<ResourceKind, (u64, Option<u64>)> = BTreeMap::new();
+            let mut qrb_pixmap_bytes: Option<u64> = None;
             for (atom, count) in &raw.counts_by_atom {
                 let kind = self
                     .atom_cache
@@ -1079,9 +1105,15 @@ impl X11Backend {
                     .unwrap_or_else(|| ResourceKind::Other(Arc::from(format!("Atom({atom})"))));
 
                 let reported_bytes = raw
-                    .bytes_by_atom
+                    .resource_sizes
                     .as_ref()
-                    .map(|map| map.get(atom).copied().unwrap_or(0));
+                    .map(|report| report.bytes_by_atom.get(atom).copied().unwrap_or(0));
+
+                if kind == ResourceKind::Pixmap {
+                    if let Some(b) = reported_bytes {
+                        qrb_pixmap_bytes = Some(qrb_pixmap_bytes.unwrap_or(0).saturating_add(b));
+                    }
+                }
 
                 let entry = by_kind.entry(kind).or_insert((0, None));
                 entry.0 = entry.0.saturating_add(*count);
@@ -1091,6 +1123,28 @@ impl X11Backend {
                     (Some(a), None) => Some(a),
                     (None, None) => None,
                 };
+            }
+
+            if !supports_v1_2 {
+                debug_notes.push(
+                    "xres_1_0: per-type bytes unavailable (requires XRes v1.2 QueryResourceBytes); using QueryClientPixmapBytes fallback"
+                        .to_owned(),
+                );
+            } else if let Some(report) = &raw.resource_sizes {
+                if report.max_ref_count > 1 || report.cross_references > 0 {
+                    debug_notes.push(format!(
+                        "xres_1_2: max_ref_count={}, use_count={}, cross_references={}",
+                        report.max_ref_count, report.total_use_count, report.cross_references
+                    ));
+                }
+            }
+            if let Some(qrb_pix) = qrb_pixmap_bytes {
+                if qrb_pix != raw.pixmap_bytes {
+                    debug_notes.push(format!(
+                        "pixmap_bytes_diff: QueryClientPixmapBytes={} B vs QueryResourceBytes={} B (using max without double-counting; shared ref_count>1 or cross_references may cause this)",
+                        raw.pixmap_bytes, qrb_pix
+                    ));
+                }
             }
 
             // Ensure Pixmap bytes from QueryClientPixmapBytes are reflected even in XRes v1.0.
@@ -1380,12 +1434,30 @@ fn read_xauth_u16<R: Read>(reader: &mut R) -> io::Result<Option<u16>> {
     }
 }
 
+const MAX_XAUTH_FIELD_BYTES: usize = 4096;
+
 fn read_xauth_bytes<R: Read>(reader: &mut R) -> io::Result<Vec<u8>> {
     let len = read_xauth_u16(reader)?.ok_or_else(|| {
         io::Error::new(io::ErrorKind::UnexpectedEof, "truncated Xauthority record")
     })?;
-    let mut data = vec![0u8; usize::from(len)];
-    reader.read_exact(&mut data)?;
+    let len_usize = usize::from(len);
+    if len_usize > MAX_XAUTH_FIELD_BYTES {
+        return Err(io::Error::new(
+            io::ErrorKind::InvalidData,
+            format!(
+                "Xauthority field length {len_usize} exceeds safety limit {MAX_XAUTH_FIELD_BYTES}"
+            ),
+        ));
+    }
+    let mut data = Vec::new();
+    let mut limited = reader.take(u64::from(len));
+    let read = limited.read_to_end(&mut data)?;
+    if read != len_usize {
+        return Err(io::Error::new(
+            io::ErrorKind::UnexpectedEof,
+            "truncated Xauthority field payload",
+        ));
+    }
     Ok(data)
 }
 
@@ -1423,12 +1495,77 @@ fn read_matching_xauth_entry<R: Read>(
     None
 }
 
+fn parse_local_display_number(display: &str) -> Option<u32> {
+    let trimmed = display.trim();
+    let after_colon = trimmed
+        .strip_prefix(':')
+        .or_else(|| trimmed.strip_prefix("unix/:"))
+        .or_else(|| {
+            trimmed
+                .strip_prefix("unix:")
+                .and_then(|rest| rest.strip_prefix(':').or(Some(rest)))
+        })?;
+    let num_str = after_colon.split('.').next().unwrap_or(after_colon).trim();
+    num_str.parse::<u32>().ok()
+}
+
+fn detect_local_x_server_comm(display: Option<&str>, is_local: bool) -> Option<String> {
+    if !is_local {
+        return None;
+    }
+    let display_num = display.and_then(parse_local_display_number)?;
+    let lock_path = format!("/tmp/.X{display_num}-lock");
+    let pid_text = std::fs::read_to_string(lock_path).ok()?;
+    let pid: u32 = pid_text.trim().parse().ok()?;
+    if pid == 0 {
+        return None;
+    }
+    let comm = std::fs::read_to_string(format!("/proc/{pid}/comm")).ok()?;
+    let comm_trimmed = comm.trim().to_owned();
+    let lower = comm_trimmed.to_ascii_lowercase();
+    if matches!(
+        lower.as_str(),
+        "xvfb" | "xwayland" | "xorg" | "xvnc" | "x0vncserver" | "xtigervnc" | "xrdp"
+    ) || lower.contains("xvfb")
+        || lower.contains("xwayland")
+        || lower.contains("xvnc")
+        || lower.contains("xrdp")
+    {
+        Some(comm_trimmed)
+    } else {
+        None
+    }
+}
+
 fn detect_display_server_kind(
     vendor: &str,
     wayland_display: Option<&str>,
     xdg_session_type: Option<&str>,
     _display: Option<&str>,
+    server_comm: Option<&str>,
 ) -> DisplayServerKind {
+    // Prefer verified server process name (e.g. from `/tmp/.X<N>-lock` + `/proc/<pid>/comm`)
+    // over inherited session env vars so `Xvfb` launched inside a Wayland session is never
+    // misclassified as `XWayland` (BUG-01).
+    if let Some(comm) = server_comm {
+        let c = comm.to_ascii_lowercase();
+        if c.contains("xvfb") {
+            return DisplayServerKind::Xvfb;
+        }
+        if c.contains("xwayland") {
+            return DisplayServerKind::XWayland;
+        }
+        if c.contains("xvnc") || c.contains("vnc") {
+            return DisplayServerKind::Xvnc;
+        }
+        if c.contains("xrdp") {
+            return DisplayServerKind::Xrdp;
+        }
+        if c == "xorg" || c == "x" {
+            return DisplayServerKind::Xorg;
+        }
+    }
+
     let v = vendor.to_ascii_lowercase();
     if v.contains("xvfb") {
         return DisplayServerKind::Xvfb;
@@ -1685,5 +1822,79 @@ mod tests {
             "poll timeout should return promptly, elapsed={:?}",
             start.elapsed()
         );
+    }
+
+    #[test]
+    fn detect_display_server_kind_prefers_server_comm_over_inherited_wayland_env() {
+        // Regression test for BUG-01: Xvfb launched inside a Wayland session with
+        // inherited XDG_SESSION_TYPE=wayland must be classified as Xvfb, not XWayland.
+        assert_eq!(
+            detect_display_server_kind(
+                "The X.Org Foundation",
+                None,
+                Some("wayland"),
+                Some(":96"),
+                Some("Xvfb"),
+            ),
+            DisplayServerKind::Xvfb
+        );
+        assert_eq!(
+            detect_display_server_kind(
+                "The X.Org Foundation",
+                Some("wayland-0"),
+                Some("wayland"),
+                Some(":0"),
+                Some("Xwayland"),
+            ),
+            DisplayServerKind::XWayland
+        );
+        assert_eq!(
+            detect_display_server_kind(
+                "The X.Org Foundation",
+                None,
+                Some("x11"),
+                Some(":0"),
+                Some("Xorg"),
+            ),
+            DisplayServerKind::Xorg
+        );
+        // Fallback when server_comm is unavailable (remote / hidepid):
+        assert_eq!(
+            detect_display_server_kind(
+                "The X.Org Foundation",
+                Some("wayland-0"),
+                Some("wayland"),
+                Some(":0"),
+                None,
+            ),
+            DisplayServerKind::XWayland
+        );
+    }
+
+    #[test]
+    fn parse_local_display_number_handles_standard_and_unix_forms() {
+        assert_eq!(parse_local_display_number(":0"), Some(0));
+        assert_eq!(parse_local_display_number(":96.0"), Some(96));
+        assert_eq!(parse_local_display_number("unix/:12"), Some(12));
+        assert_eq!(parse_local_display_number("localhost:10.0"), None);
+    }
+
+    #[test]
+    fn xauth_reader_rejects_oversized_and_truncated_fields() {
+        // Regression test for GAP-02: reject > MAX_XAUTH_FIELD_BYTES without allocating.
+        let mut oversized = Vec::new();
+        oversized
+            .extend_from_slice(&(u16::try_from(MAX_XAUTH_FIELD_BYTES + 1).unwrap()).to_be_bytes());
+        let mut cursor = Cursor::new(oversized);
+        let err = read_xauth_bytes(&mut cursor).unwrap_err();
+        assert_eq!(err.kind(), io::ErrorKind::InvalidData);
+
+        // Truncated payload declaring 100 bytes with only 3 bytes available.
+        let mut truncated = Vec::new();
+        truncated.extend_from_slice(&100u16.to_be_bytes());
+        truncated.extend_from_slice(b"abc");
+        let mut cursor2 = Cursor::new(truncated);
+        let err2 = read_xauth_bytes(&mut cursor2).unwrap_err();
+        assert_eq!(err2.kind(), io::ErrorKind::UnexpectedEof);
     }
 }

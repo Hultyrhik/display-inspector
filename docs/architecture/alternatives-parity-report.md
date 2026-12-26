@@ -89,7 +89,22 @@
 - `xrestop`, `glxinfo`/`eglinfo`, `modetest`, `drm_info`, `wayland-info`, `xtrace`, `wmctrl`, `xdotool`, `vulkaninfo`.
 - Команда установки (опционально, debug-only): `make install-debug-alternatives`.
 
-## 5. Self-test и команды воспроизведения
+## 5. Итоги исправлений задачи `032` («До → После»)
+
+Все подтверждённые `BUG` и `GAP-NOW` из аудита `031` устранены с регрессионными юнит-тестами:
+
+| Пункт | Было (`031`) | Стало (`032`) | Регрессионный тест |
+|---|---|---|---|
+| **`BUG-01`** (`Xvfb` → `XWayland`) | `Display: :96 (XWayland)` при унаследованном `XDG_SESSION_TYPE=wayland` | `Display: :96 (Xvfb)` (приоритет `/tmp/.X<N>-lock` + `/proc/<pid>/comm`) | `detect_display_server_kind_prefers_server_comm_over_inherited_wayland_env`, `parse_local_display_number_handles_standard_and_unix_forms` |
+| **`GAP-01`** (`XRes` v1.2 `ref_count`/`use_count`/`cross_references`) | Поля отбрасывались, расхождения с `QueryClientPixmapBytes` не пояснялись | Поля сохраняются и выводятся в `--debug` (`xres_1_2`, `pixmap_bytes_diff`, `xres_1_0` fallback) | `backend.rs` (`poll_selected_clients`) |
+| **`GAP-02`** (`read_xauth_bytes`) | Предвыделение `vec![0u8; len]` без верхнего порога | Проверка `MAX_XAUTH_FIELD_BYTES = 4096` + `reader.take(len).read_to_end(...)` | `xauth_reader_rejects_oversized_and_truncated_fields` |
+| **`GAP-03`** (`xrandr` `HDMI-1` ↔ DRM `card1-HDMI-A-1`) | `--live`: `GAP` (`1 in --system-info` из `2 connected`) | `--live`: `MATCH` (`2 in --system-info`, вывод `card1-HDMI-A-1 (randr=HDMI-1)`) | `drm_connector_to_randr_alias_maps_hdmi_and_dp_names`, `synthetic_rootfs_collection_populates_categories_and_provenance` |
+
+### Повторный прогон после исправлений (`2026-12-26`)
+- **`./scripts/compare-alternatives.sh --xvfb --strict`:** `MATCH=7 | DIFF=0 | GAP=0 | SKIP=7 | ERROR=0` (заголовок: `Display: :96 (Xvfb)`).
+- **`./scripts/compare-alternatives.sh --live --strict`:** `MATCH=7 | DIFF=0 | GAP=0 | SKIP=7 | ERROR=0` (`xrandr connected_outputs`: `2 connected`, `2 in --system-info`).
+
+## 6. Self-test и команды воспроизведения
 
 ```bash
 # Проверка всех парсеров без установки optional-утилит

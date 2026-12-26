@@ -411,6 +411,33 @@ pub struct MonitorConnectorInfo {
     pub edid_bytes: Option<usize>,
 }
 
+impl MonitorConnectorInfo {
+    /// Returns the RandR-style connector alias (e.g. `card1-HDMI-A-1` -> `HDMI-1`,
+    /// `card0-DP-1` -> `DP-1`) to reconcile DRM sysfs names with `xrandr` output.
+    #[must_use]
+    pub fn randr_alias(&self) -> String {
+        drm_connector_to_randr_alias(&self.name)
+    }
+}
+
+/// Normalizes a Linux DRM sysfs connector name (e.g. `card1-HDMI-A-1`, `card0-DP-2`)
+/// into its conventional X11 RandR name (`HDMI-1`, `DP-2`) for cross-tool parity.
+#[must_use]
+pub fn drm_connector_to_randr_alias(name: &str) -> String {
+    let stripped = name
+        .split_once('-')
+        .filter(|(prefix, _)| is_drm_card_name(prefix))
+        .map_or(name, |(_, rest)| rest);
+
+    if let Some(num) = stripped
+        .strip_prefix("HDMI-A-")
+        .or_else(|| stripped.strip_prefix("HDMI-B-"))
+    {
+        return format!("HDMI-{num}");
+    }
+    stripped.to_owned()
+}
+
 /// Legacy Linux framebuffer device from `/sys/class/graphics/fb*`.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct FramebufferInfo {
@@ -2062,10 +2089,16 @@ impl SystemDisplayProfile {
             self.connected_monitor_count()
         );
         for conn in &self.graphics.connectors {
+            let alias = conn.randr_alias();
+            let display_name = if alias != conn.name {
+                format!("{} (randr={alias})", conn.name)
+            } else {
+                conn.name.clone()
+            };
             let _ = writeln!(
                 out,
                 "    - {} | status={} | enabled={} | dpms={} | mode={} ({} modes) | edid={}",
-                conn.name,
+                display_name,
                 conn.status,
                 opt_or_na(conn.enabled.as_deref()),
                 opt_or_na(conn.dpms.as_deref()),
@@ -3129,10 +3162,20 @@ Num       RefCount Protocol Flags    Type St Inode Path
         let rendered_ru = profile.format_human(Language::Ru, true);
         assert!(rendered_en.contains("/etc/os-release"));
         assert!(rendered_en.contains("card0-HDMI-A-1"));
+        assert!(rendered_en.contains("randr=HDMI-1"));
         assert!(rendered_ru.contains("Как работает вывод на экран на этой машине"));
         // Cookie bytes must NEVER appear anywhere in formatted output or source records!
         assert!(!rendered_en.contains("SUPER_SECRET_COOKIE_BYTES"));
         assert!(!rendered_ru.contains("SUPER_SECRET_COOKIE_BYTES"));
+    }
+
+    #[test]
+    fn drm_connector_to_randr_alias_maps_hdmi_and_dp_names() {
+        assert_eq!(drm_connector_to_randr_alias("card1-HDMI-A-1"), "HDMI-1");
+        assert_eq!(drm_connector_to_randr_alias("card0-HDMI-B-2"), "HDMI-2");
+        assert_eq!(drm_connector_to_randr_alias("card1-DP-1"), "DP-1");
+        assert_eq!(drm_connector_to_randr_alias("card0-eDP-1"), "eDP-1");
+        assert_eq!(drm_connector_to_randr_alias("VGA-1"), "VGA-1");
     }
 
     #[test]
