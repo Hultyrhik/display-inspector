@@ -1,7 +1,7 @@
 # Задача 004: [Ядро / Диагностика] Сборщик данных оконного сервера (таймауты, батчинг, `[self]`, контейнеры) и многоуровневый детектор утечек
 
 - **Приоритет:** Критический
-- **Статус:** Not finished
+- **Статус:** Finished
 - **Зависимости:** `002`, `003`
 
 ## Цель
@@ -58,12 +58,21 @@
    - генерация человекочитаемого обоснования каждого срабатывания.
 
 ## Тестирование и критерии приёмки
-- [ ] Слой сбора изолирован за trait `DisplayBackend` + реальный `X11Backend` + детерминированный `MockBackend`.
-- [ ] Юнит-тесты покрывают:
+- [x] Слой сбора изолирован за trait `DisplayBackend` + реальный `X11Backend` + детерминированный `MockBackend`.
+- [x] Юнит-тесты покрывают:
   - парсинг `/proc/<pid>/stat` с пробелами и скобками в `comm` (`(My (Test) App)`), пустой `cmdline`, защиту от PID-reuse при смене `starttime_ticks`;
   - приоритет `LocalClientPID` над контейнерным `_NET_WM_PID = 2` и fallback на `XRes` v1.0;
   - маркировку собственных соединений `[self]`;
   - обнаружение ступенчатой и непрерывной утечки `Cursor` (в том числе при `bytes == 0`) и отсутствие ложной тревоги на пилообразном кэшировании `Pixmap`;
   - обнаружение неосвобождённых объектов после завершения процесса (`OrphanedLeak`) и устойчивость к исчезновению клиента посреди опроса (`BadValue`/`BadWindow`).
-- [ ] Интеграционный тест под `Xvfb` (при наличии `Xvfb` в среде) подтверждает подключение, конвейерный сбор `XRes` и поимку оставленных `RetainPermanent`-курсоров.
-- [ ] Все проверки `./scripts/check.sh` проходят без предупреждений (`unwrap`/`expect` отсутствуют в рабочем коде `core`).
+- [x] Интеграционный тест под `Xvfb` (при наличии `Xvfb` в среде) подтверждает подключение, конвейерный сбор `XRes` и поимку оставленных `RetainPermanent`-курсоров.
+- [x] Все проверки `./scripts/check.sh` проходят без предупреждений (`unwrap`/`expect` отсутствуют в рабочем коде `core`).
+
+## Итоги реализации и верификации
+- **Модули `crates/core/src/`:**
+  - `model.rs` — `ConnectionTarget` (таймаут по умолчанию `3s`), `DisplayServerInfo`, `ExtensionCapabilities`, `AppResourceSummary`, `AppDetailedSnapshot` (включая резервное поле `trace_summary: Option<TraceSummary>` для задачи `014`), `ResourceKind` (детерминированная сортировка), `ResourceBreakdownRow` (`bytes: Option<u64>` различает `0 B` и отсутствие отчёта в `XRes` v1.0), `WindowInfo`, `ProcessIdentity`, `ProcessStatus`, `LeakStatus`, `ContainerKind`, `PidSource`.
+  - `procfs.rs` — безопасный парсер `/proc/<pid>/stat` строго через `find('(')` и `rfind(')')`, `parse_proc_cmdline` (поддержка пустых буферов у zombie), `verify_process_identity` по `(pid, starttime_ticks)`, `is_kernel_thread` (защита от `kthreadd`/PID 2), `detect_container` (`Snap`/`Flatpak`/`Container`/`Native`), `resolve_app_name` (разворачивание обёрток `bwrap`/`python3`/`java`/`electron`), чтение открытых X11/Wayland сокетов из `/proc/<pid>/fd` + `/proc/net/unix`.
+  - `leak.rs` — `LeakDetector` и `LeakDetectorConfig`: все 4 сценария post-exit утечек (`RetainPermanent`/`RetainTemporary`, `Zombie`/`D`/`T`, унаследованный FD сокета без `FD_CLOEXEC`, переход `Running -> Exited` с `WatchLifecycleEvent::CleanExit` / `OrphanedLeakDetected`), rolling-floor детектор со строгим (`Cursor`, `GC`, `Colormap`, `Font`, `ShmSeg`) и адаптивным (`Pixmap`, `Picture`, `Window`, др.) профилями, исключение `[self]`.
+  - `backend.rs` — `DisplayBackend`, ограниченный `AtomCache` (`65_536` записей), обёртка `TimedStream` поверх `x11rb::rust_connection::DefaultStream` с реальным `rustix::event::poll` таймаутом (100% safe Rust, `unsafe_code = "deny"`), конвейерный `X11Backend` (`XRes` v1.2/v1.0, приоритет `LocalClientPID` над `_NET_WM_PID`, устойчивость к `BadValue`/`BadWindow`, чтение явного `XAUTHORITY` без утечки куки), `MockBackend`.
+- **Интеграционный тест:** `crates/core/tests/xvfb_integration.rs` подтверждает подключение к реальному `Xvfb`, конвейерный сбор `XRes` v1.2, маркировку `[self]` и поимку 12 `RetainPermanent`-курсоров завершённого дочернего процесса как `OrphanedLeak` (0.17s).
+- **Проверки:** `readelf -d bin/display-inspector` подтверждает отсутствие `libX11`/`libxcb`/`libGL`; `./scripts/check.sh` (8/8 шагов, 43 юнит-теста `core` + 2 `cli` + `xvfb_integration`) и `pre-commit run --all-files` прошли без ошибок.

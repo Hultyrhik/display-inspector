@@ -7,16 +7,45 @@
 //! - [`logging`]: TUI-safe in-memory [`DebugLogBuffer`] (`tracing` subscriber).
 //! - [`i18n`]: compile-time checked `RU`/`EN` localization keys.
 //! - [`system_info`]: OS, display-stack, output-pipeline, and data-source provenance inspector.
+//! - [`model`]: unified display-server, client, and resource breakdown models.
+//! - [`procfs`]: safe Linux `/proc` inspection, PID-reuse protection, and container/app naming.
+//! - [`leak`]: multi-level post-exit and rolling-floor resource leak detector.
+//! - [`backend`]: [`DisplayBackend`] trait, pipelined [`X11Backend`], and [`MockBackend`].
 
+pub mod backend;
 pub mod error;
 pub mod i18n;
+pub mod leak;
 pub mod logging;
+pub mod model;
+pub mod procfs;
 pub mod system_info;
 
+pub use backend::{
+    is_transient_x11_error, select_client_pid, AtomCache, DisplayBackend, MockBackend, ResolvedPid,
+    X11Backend, MAX_ATOM_CACHE_ENTRIES,
+};
 pub use error::{ErrorCode, ErrorReport, InspectorError};
 pub use i18n::{t, Language, TextKey};
+pub use leak::{
+    format_bytes_compact, LeakAssessment, LeakDetector, LeakDetectorConfig, SensitivityProfile,
+    WatchLifecycleEvent,
+};
 pub use logging::{
     init_logging, DebugLogBuffer, LogEntry, LogLevel, RingLogSubscriber, DEFAULT_LOG_CAPACITY,
+};
+pub use model::{
+    format_client_id, signed_diff, AppDetailedSnapshot, AppResourceSummary, ClientListSnapshot,
+    ConnectionTarget, ContainerKind, DisplayServerInfo, DisplayServerKind, ExtensionCapabilities,
+    LeakStatus, PidSource, ProcessIdentity, ProcessStatus, ResourceBreakdownRow, ResourceKind,
+    TraceSummary, WindowInfo, DEFAULT_IO_TIMEOUT,
+};
+pub use procfs::{
+    detect_container, is_kernel_thread, load_display_unix_socket_inodes, local_hostname,
+    map_proc_state, parse_proc_cmdline, parse_proc_net_unix_display_sockets, parse_proc_stat,
+    parse_proc_status, probe_process, resolve_app_name, verify_process_identity,
+    verify_process_identity_from_stat, ProcStatInfo, ProcStatusInfo, ProcessDetails,
+    ProcessIdentityCheck, ProcessProbeResult,
 };
 pub use system_info::{
     redact_sensitive_cmdline, AuthFileCandidate, DataSourceKind, DataSourceRecord,

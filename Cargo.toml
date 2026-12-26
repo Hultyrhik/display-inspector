@@ -13,8 +13,11 @@ authors = ["display-inspector contributors"]
 
 [workspace.dependencies]
 display-inspector-core = { path = "crates/core" }
+rustix = { version = "1.1", default-features = false, features = ["event"] }
 thiserror = "2"
 tracing = { version = "0.1", default-features = false, features = ["std"] }
+x11rb = { version = "0.13", features = ["res", "record", "randr", "render", "shm", "xfixes"] }
+x11rb-protocol = "0.13"
 
 [workspace.lints.rust]
 unsafe_code = "deny"
