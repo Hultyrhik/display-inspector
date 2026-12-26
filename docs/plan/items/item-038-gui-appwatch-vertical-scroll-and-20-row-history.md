@@ -1,7 +1,7 @@
 # Задача 038: [GUI / Инспектор приложения] Вертикальный скролл экрана AppWatch, гарантированные 20 видимых строк истории с плейсхолдерами и прокрутка истории
 
 - **Приоритет:** Наивысший
-- **Статус:** Not finished
+- **Статус:** Finished
 - **Зависимости:** `035`, `036`
 
 ## Цель
@@ -59,12 +59,25 @@
 - Обновлять `vm.layout_diagnostics` геометрией таблиц `Resource Breakdown` и `History`.
 
 ## Тестирование и критерии приёмки
-- [ ] Юнит-тесты в `src/gui/viewmodel.rs` / `src/gui/table.rs`:
+- [x] Юнит-тесты в `src/gui/viewmodel.rs` / `src/gui/table.rs`:
   - `history_display_row_count(0) == 20`, `(1) == 20`, `(19) == 20`, `(20) == 20`, `(21) == 21`, `(10_000) == 10_000`;
   - `history_placeholder_count(0) == 20`, `(5) == 15`, `(20) == 0`, `(500) == 0`;
   - ширины колонок `HISTORY_COLUMNS` и `BREAKDOWN_COLUMNS` строго укладываются в `available_width` без переполнения;
   - защита выбора: попытка закрепить индекс вне `0..visible_len` (например, индекс плейсхолдера) не меняет `selected_history_index`.
-- [ ] Headless `egui::Context::run` тест (на базе харнесса из `036`) проверяет `draw_app_watch_view` при `0`, `3`, `20` и `200` записях истории: ноль перекрытий элементов шапки/таблиц и гарантированная видимость блока истории.
-- [ ] При нажатии `Inspect` страница `AppWatch` прокручивается вертикально, шапка управления остаётся доступной, а таблица истории всегда целиком видима и никогда не обрезается.
-- [ ] При малом числе записей (`1..19`) таблица истории сразу показывает 20 строк (реальные записи + плейсхолдеры), не прыгает по высоте и поддерживает плавную внутреннюю прокрутку при `> 20` записях (до `10 000`).
-- [ ] Все проверки `./scripts/check.sh` проходят без ошибок.
+- [x] Headless `egui::Context::run` тест (на базе харнесса из `036`) проверяет `draw_app_watch_view` при `0`, `3`, `20` и `200` записях истории: ноль перекрытий элементов шапки/таблиц и гарантированная видимость блока истории.
+- [x] При нажатии `Inspect` страница `AppWatch` прокручивается вертикально, шапка управления остаётся доступной, а таблица истории всегда целиком видима и никогда не обрезается.
+- [x] При малом числе записей (`1..19`) таблица истории сразу показывает 20 строк (реальные записи + плейсхолдеры), не прыгает по высоте и поддерживает плавную внутреннюю прокрутку при `> 20` записях (до `10 000`).
+- [x] Все проверки `./scripts/check.sh` проходят без ошибок.
+
+## Результаты реализации и верификации
+- В `src/gui/table.rs` добавлены декларативные спецификации `HISTORY_COLUMNS`/`HISTORY_TABLE_PARAMS` (`history_min_table_width_pt() = 582 pt`) и `BREAKDOWN_COLUMNS`/`BREAKDOWN_TABLE_PARAMS` (`breakdown_min_table_width_pt() = 496 pt`) с юнит-тестом `history_and_breakdown_columns_fit_without_overflow`.
+- В `src/gui/viewmodel.rs` добавлены `MIN_VISIBLE_HISTORY_ROWS = 20`, чистые хелперы `history_display_row_count`, `history_placeholder_count`, `history_viewport_height`, флаги `scroll_to_history_requested` / `history_scroll_to_top_requested` и юнит-тест `history_viewport_helpers_and_placeholder_bounds`.
+- В `src/gui/plot.rs` минимальная ширина графика смягчена с `240.0` до `160.0` для предотвращения переполнения внутри вложенных скролл-областей.
+- В `src/gui/views.rs` переработан `draw_app_watch_view`:
+  - шапка управления и подвкладки остались закреплёнными, добавлена кнопка быстрого перехода `↓ История` / `↓ History`;
+  - вся рабочая область `Overview & Resources` обёрнута во внешний `ScrollArea::vertical().id_salt("app_watch_page_scroll")`;
+  - `Resource Breakdown` мигрирован на `table.rs` (шапка вне `breakdown_scroll`, перенос длинных имён ресурсов, 100% ширины);
+  - `History` оформлена отдельной карточкой с тулбаром (счётчик слотов `N / 20`, кнопка `↑ К последнему (#N)` / `↑ Jump to Latest`, фильтры и `Process & Debug`), закреплённой шапкой `HISTORY_COLUMNS`, внутренним `ScrollArea::vertical().id_salt("history_10k_scroll")` фиксированной высотой ровно на `20` строк (`min_scrolled_height` + `max_height`), O(1) виртуализацией `show_rows` и некликабельными плейсхолдерами с локализованными подсказками;
+  - в `draw_process_debug_drawer` добавлена строка телеметрии `History viewport: 20 visible rows (real=..., placeholders=..., retained=.../..., inner_h=... pt)`, обновляется `vm.layout_diag`;
+  - добавлен headless `egui::Context::run` тест `app_watch_headless_renders_with_0_3_20_200_records_and_no_overflow`.
+- Верификация: `cargo test --bin display-inspector gui::` — 40/40 PASS; `./scripts/check.sh` — 10/10 PASS (fmt, clippy с/без features, все тесты workspace, doc/links, desktop/appstream, shellcheck, сборка `bin/display-inspector`, smoke-тесты и локальная матрица окружений).

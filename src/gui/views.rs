@@ -14,13 +14,15 @@ use egui::{Color32, CornerRadius, Frame, Rect, RichText, ScrollArea, Stroke, Ui}
 use super::fonts::format_zoom_percent;
 use super::plot::{draw_multi_series_plot, PlotCache};
 use super::table::{
-    draw_split_bar, draw_table_header, draw_table_row_fixed_height, rects_overlap,
+    draw_split_bar, draw_table_header, draw_table_row, draw_table_row_fixed_height, rects_overlap,
     solve_column_widths, RowStyle, SplitBarMode, APP_LIST_COLUMNS, APP_LIST_TABLE_PARAMS,
+    BREAKDOWN_COLUMNS, BREAKDOWN_TABLE_PARAMS, HISTORY_COLUMNS, HISTORY_TABLE_PARAMS,
 };
 use super::theme::{Palette, ThemeMode};
 use super::viewmodel::{
-    format_uptime_compact, AppWatchSubTab, ChartSeriesKey, GuiViewModel, LayoutDiagnostics,
-    SourceStatusFilter, SystemDisplayUiState, TopTab,
+    format_uptime_compact, history_display_row_count, history_placeholder_count,
+    history_viewport_height, AppWatchSubTab, ChartSeriesKey, GuiViewModel, LayoutDiagnostics,
+    SourceStatusFilter, SystemDisplayUiState, TopTab, MIN_VISIBLE_HISTORY_ROWS,
 };
 use super::worker::{SharedGuiState, WorkerCommand};
 
@@ -1038,6 +1040,23 @@ pub fn draw_app_watch_view(
         {
             vm.return_to_live();
         }
+
+        if vm.watch_sub_tab == AppWatchSubTab::Overview {
+            let jump_lbl = match vm.lang {
+                Language::Ru => "↓ История",
+                Language::En => "↓ History",
+            };
+            if ui
+                .small_button(RichText::new(jump_lbl).color(pal.accent))
+                .on_hover_text(match vm.lang {
+                    Language::Ru => "Прокрутить страницу к таблице истории (20 строк)",
+                    Language::En => "Scroll down to the 20-row history table",
+                })
+                .clicked()
+            {
+                vm.scroll_to_history_requested = true;
+            }
+        }
     });
 
     // Sub-tabs (clean extension hook for Task 029: Visual Elements viewer).
@@ -1083,619 +1102,785 @@ pub fn draw_app_watch_view(
         return;
     };
 
-    // High-visibility post-exit orphan leak banner.
-    if record.leak_status == LeakStatus::OrphanedLeak
-        || record.process_status.is_orphaned_or_retained()
-    {
-        Frame::new()
-            .fill(pal.orphaned_bg)
-            .stroke(Stroke::new(1.5_f32, pal.orphaned))
-            .corner_radius(CornerRadius::same(6))
-            .inner_margin(egui::Margin::symmetric(12, 8))
-            .show(ui, |ui| {
-                ui.horizontal_wrapped(|ui| {
-                    ui.label(
-                        RichText::new("ORPHANED POST-EXIT LEAK")
-                            .strong()
-                            .size(14.5)
-                            .color(pal.orphaned),
-                    );
-                    ui.label(format!(
-                        "Process status: {} — {} object(s) ({}) remain in display server memory!",
-                        record.process_status.as_str(),
-                        record.total_objects,
-                        format_bytes_compact(record.total_estimated_bytes)
-                    ));
-                    if ui.small_button("Show leaking elements").clicked() {
-                        actions.open_visual_leaks = true;
-                        vm.visual.filter = super::visual_vm::VisualFilter::Leaking;
-                        vm.watch_sub_tab = AppWatchSubTab::VisualElements;
-                    }
-                });
-            });
-        ui.add_space(6.0);
-    } else if record.leak_status == LeakStatus::SuspectedLeak {
-        Frame::new()
-            .fill(pal.bg_card_alt)
-            .stroke(Stroke::new(1.2_f32, pal.suspected))
-            .corner_radius(CornerRadius::same(6))
-            .inner_margin(egui::Margin::symmetric(10, 6))
-            .show(ui, |ui| {
-                ui.horizontal_wrapped(|ui| {
-                    ui.colored_label(pal.suspected, RichText::new("SUSPECTED LEAK").strong());
-                    if let Some(reason) = state.history.latest_leak_explanations().first() {
-                        ui.label(reason);
-                    }
-                    if ui.small_button("Show leaking elements").clicked() {
-                        actions.open_visual_leaks = true;
-                        vm.visual.filter = super::visual_vm::VisualFilter::Leaking;
-                        vm.watch_sub_tab = AppWatchSubTab::VisualElements;
-                    }
-                });
-            });
-        ui.add_space(6.0);
-    }
+    ScrollArea::vertical()
+        .id_salt("app_watch_page_scroll")
+        .auto_shrink([false, false])
+        .show(ui, |ui| {
+            // High-visibility post-exit orphan leak banner.
+            if record.leak_status == LeakStatus::OrphanedLeak
+                || record.process_status.is_orphaned_or_retained()
+            {
+                Frame::new()
+                    .fill(pal.orphaned_bg)
+                    .stroke(Stroke::new(1.5_f32, pal.orphaned))
+                    .corner_radius(CornerRadius::same(6))
+                    .inner_margin(egui::Margin::symmetric(12, 8))
+                    .show(ui, |ui| {
+                        ui.horizontal_wrapped(|ui| {
+                            ui.label(
+                                RichText::new("ORPHANED POST-EXIT LEAK")
+                                    .strong()
+                                    .size(14.5)
+                                    .color(pal.orphaned),
+                            );
+                            ui.label(format!(
+                                "Process status: {} — {} object(s) ({}) remain in display server memory!",
+                                record.process_status.as_str(),
+                                record.total_objects,
+                                format_bytes_compact(record.total_estimated_bytes)
+                            ));
+                            if ui.small_button("Show leaking elements").clicked() {
+                                actions.open_visual_leaks = true;
+                                vm.visual.filter = super::visual_vm::VisualFilter::Leaking;
+                                vm.watch_sub_tab = AppWatchSubTab::VisualElements;
+                            }
+                        });
+                    });
+                ui.add_space(6.0);
+            } else if record.leak_status == LeakStatus::SuspectedLeak {
+                Frame::new()
+                    .fill(pal.bg_card_alt)
+                    .stroke(Stroke::new(1.2_f32, pal.suspected))
+                    .corner_radius(CornerRadius::same(6))
+                    .inner_margin(egui::Margin::symmetric(10, 6))
+                    .show(ui, |ui| {
+                        ui.horizontal_wrapped(|ui| {
+                            ui.colored_label(
+                                pal.suspected,
+                                RichText::new("SUSPECTED LEAK").strong(),
+                            );
+                            if let Some(reason) = state.history.latest_leak_explanations().first() {
+                                ui.label(reason);
+                            }
+                            if ui.small_button("Show leaking elements").clicked() {
+                                actions.open_visual_leaks = true;
+                                vm.visual.filter = super::visual_vm::VisualFilter::Leaking;
+                                vm.watch_sub_tab = AppWatchSubTab::VisualElements;
+                            }
+                        });
+                    });
+                ui.add_space(6.0);
+            }
 
-    if let Some(ref note) = state.disconnect_note {
-        ui.colored_label(
-            pal.paused_badge,
-            format!("Note: {note} — history preserved for export."),
-        );
-    }
+            if let Some(ref note) = state.disconnect_note {
+                ui.colored_label(
+                    pal.paused_badge,
+                    format!("Note: {note} — history preserved for export."),
+                );
+            }
 
-    // KPI Cards strip.
-    ui.horizontal_wrapped(|ui| {
-        let obj_delta = format!("{:+}", record.delta_total_objects);
-        draw_kpi_chip(
-            ui,
-            pal,
-            "Objects",
-            &format!("{} ({obj_delta})", record.total_objects),
-            pal.text_primary,
-        );
-        let mem_delta = format_bytes_compact(record.delta_total_bytes.unsigned_abs());
-        let mem_sign = if record.delta_total_bytes >= 0 {
-            "+"
-        } else {
-            "-"
-        };
-        draw_kpi_chip(
-            ui,
-            pal,
-            "Memory",
-            &format!(
-                "{} ({mem_sign}{mem_delta})",
-                format_bytes_compact(record.total_estimated_bytes)
-            ),
-            pal.text_primary,
-        );
-        draw_kpi_chip(
-            ui,
-            pal,
-            "Status",
-            record.process_status.as_str(),
-            pal.text_primary,
-        );
-        draw_kpi_chip(
-            ui,
-            pal,
-            "Verdict",
-            record.leak_status.as_str(),
-            pal.leak_color(record.leak_status),
-        );
-        draw_kpi_chip(
-            ui,
-            pal,
-            if is_pinned { "Pinned @" } else { "Latest @" },
-            &record.local_timestamp(),
-            if is_pinned { pal.growing } else { pal.accent },
-        );
-        if let Some(srv) = state.last_server_info.as_ref() {
-            let xid = XidSpaceInfo::from_server_info(srv);
-            if let Some(pct) = xid.client_pool_pct(record.total_objects) {
-                let color = if pct >= CLIENT_XID_CRITICAL_PCT {
-                    pal.orphaned
-                } else if pct >= CLIENT_XID_WARNING_PCT {
-                    pal.growing
+            // KPI Cards strip.
+            ui.horizontal_wrapped(|ui| {
+                let obj_delta = format!("{:+}", record.delta_total_objects);
+                draw_kpi_chip(
+                    ui,
+                    pal,
+                    "Objects",
+                    &format!("{} ({obj_delta})", record.total_objects),
+                    pal.text_primary,
+                );
+                let mem_delta = format_bytes_compact(record.delta_total_bytes.unsigned_abs());
+                let mem_sign = if record.delta_total_bytes >= 0 {
+                    "+"
                 } else {
-                    pal.ok
+                    "-"
                 };
                 draw_kpi_chip(
                     ui,
                     pal,
-                    "XID Pool",
+                    "Memory",
                     &format!(
-                        "{pct:.2}% ({} / {})",
-                        format_number_spaced(record.total_objects),
-                        format_number_spaced(xid.max_xids_per_client)
+                        "{} ({mem_sign}{mem_delta})",
+                        format_bytes_compact(record.total_estimated_bytes)
                     ),
-                    color,
+                    pal.text_primary,
                 );
-            }
-        }
-    });
-
-    ui.add_space(6.0);
-
-    // Split middle area: resource breakdown table + collapsible chart.
-    ui.label(
-        RichText::new(if is_pinned {
-            format!("Resource Breakdown — pinned record #{}", record.sequence_no)
-        } else {
-            "Resource Breakdown — live (toggle checkboxes to plot)".to_owned()
-        })
-        .strong(),
-    );
-
-    let total_obj_denom = record.total_objects.max(1) as f64;
-    Frame::new()
-        .fill(pal.bg_card)
-        .stroke(Stroke::new(1.0_f32, pal.border))
-        .corner_radius(CornerRadius::same(6))
-        .inner_margin(egui::Margin::symmetric(8, 6))
-        .show(ui, |ui| {
-            // Built-in series toggles.
-            ui.horizontal_wrapped(|ui| {
-                let mut total_on = vm.enabled_series.contains(&ChartSeriesKey::TotalObjects);
-                if ui.checkbox(&mut total_on, "Plot: Total Objects").changed() {
-                    vm.toggle_series(ChartSeriesKey::TotalObjects);
-                }
-                let mut mem_on = vm.enabled_series.contains(&ChartSeriesKey::MemoryKiB);
-                if ui.checkbox(&mut mem_on, "Plot: Est. Mem (KiB)").changed() {
-                    vm.toggle_series(ChartSeriesKey::MemoryKiB);
+                draw_kpi_chip(
+                    ui,
+                    pal,
+                    "Status",
+                    record.process_status.as_str(),
+                    pal.text_primary,
+                );
+                draw_kpi_chip(
+                    ui,
+                    pal,
+                    "Verdict",
+                    record.leak_status.as_str(),
+                    pal.leak_color(record.leak_status),
+                );
+                draw_kpi_chip(
+                    ui,
+                    pal,
+                    if is_pinned { "Pinned @" } else { "Latest @" },
+                    &record.local_timestamp(),
+                    if is_pinned { pal.growing } else { pal.accent },
+                );
+                if let Some(srv) = state.last_server_info.as_ref() {
+                    let xid = XidSpaceInfo::from_server_info(srv);
+                    if let Some(pct) = xid.client_pool_pct(record.total_objects) {
+                        let color = if pct >= CLIENT_XID_CRITICAL_PCT {
+                            pal.orphaned
+                        } else if pct >= CLIENT_XID_WARNING_PCT {
+                            pal.growing
+                        } else {
+                            pal.ok
+                        };
+                        draw_kpi_chip(
+                            ui,
+                            pal,
+                            "XID Pool",
+                            &format!(
+                                "{pct:.2}% ({} / {})",
+                                format_number_spaced(record.total_objects),
+                                format_number_spaced(xid.max_xids_per_client)
+                            ),
+                            color,
+                        );
+                    }
                 }
             });
-            ui.separator();
 
-            ScrollArea::vertical()
-                .id_salt("breakdown_scroll")
-                .max_height(140.0)
+            ui.add_space(6.0);
+
+            // Resource Breakdown card using unified `table.rs` engine (100% width, sticky header).
+            ui.label(
+                RichText::new(if is_pinned {
+                    format!("Resource Breakdown — pinned record #{}", record.sequence_no)
+                } else {
+                    "Resource Breakdown — live (toggle checkboxes to plot)".to_owned()
+                })
+                .strong(),
+            );
+
+            let total_obj_denom = record.total_objects.max(1) as f64;
+            Frame::new()
+                .fill(pal.bg_card)
+                .stroke(Stroke::new(1.0_f32, pal.border))
+                .corner_radius(CornerRadius::same(6))
+                .inner_margin(egui::Margin::symmetric(8, 6))
                 .show(ui, |ui| {
-                    let bw = (ui.available_width() - 48.0).max(240.0);
-                    let w_plot = (bw * 0.08).max(30.0);
-                    let w_res = bw * 0.24;
-                    let w_cnt = bw * 0.14;
-                    let w_bytes = bw * 0.16;
-                    let w_d1 = bw * 0.12;
-                    let w_ds = bw * 0.14;
-                    let w_pct = bw * 0.12;
-                    ui.horizontal(|ui| {
-                        ui.add_sized(
-                            [w_plot, 16.0],
-                            egui::Label::new(RichText::new("Plot").strong()),
-                        );
-                        ui.add_sized(
-                            [w_res, 16.0],
-                            egui::Label::new(RichText::new("Resource").strong()),
-                        );
-                        ui.add_sized(
-                            [w_cnt, 16.0],
-                            egui::Label::new(RichText::new("Count").strong()),
-                        );
-                        ui.add_sized(
-                            [w_bytes, 16.0],
-                            egui::Label::new(RichText::new("Bytes").strong()),
-                        );
-                        ui.add_sized(
-                            [w_d1, 16.0],
-                            egui::Label::new(RichText::new("Δ 1s").strong()),
-                        );
-                        ui.add_sized(
-                            [w_ds, 16.0],
-                            egui::Label::new(RichText::new("Δ Sess").strong()),
-                        );
-                        ui.add_sized(
-                            [w_pct, 16.0],
-                            egui::Label::new(RichText::new("% Obj").strong()),
-                        );
+                    // Built-in series toggles.
+                    ui.horizontal_wrapped(|ui| {
+                        let mut total_on = vm.enabled_series.contains(&ChartSeriesKey::TotalObjects);
+                        if ui.checkbox(&mut total_on, "Plot: Total Objects").changed() {
+                            vm.toggle_series(ChartSeriesKey::TotalObjects);
+                        }
+                        let mut mem_on = vm.enabled_series.contains(&ChartSeriesKey::MemoryKiB);
+                        if ui.checkbox(&mut mem_on, "Plot: Est. Mem (KiB)").changed() {
+                            vm.toggle_series(ChartSeriesKey::MemoryKiB);
+                        }
+                    });
+                    ui.separator();
+
+                    let bd_avail_w = ui.available_width().max(0.0);
+                    let bd_widths =
+                        solve_column_widths(bd_avail_w, BREAKDOWN_COLUMNS, BREAKDOWN_TABLE_PARAMS);
+                    let bd_used_w = bd_widths.iter().sum::<f32>()
+                        + BREAKDOWN_TABLE_PARAMS.total_overhead(BREAKDOWN_COLUMNS.len());
+                    vm.layout_diag.last_table_label = "ResourceBreakdown";
+                    vm.layout_diag.last_table_avail_pt = bd_avail_w;
+                    vm.layout_diag.last_table_used_pt = bd_used_w;
+
+                    let bd_hdr_style = RowStyle {
+                        fill: pal.bg_card_alt,
+                        hover_fill: None,
+                        stroke: Stroke::new(1.0_f32, pal.border),
+                        corner_radius: CornerRadius::same(4),
+                        v_margin: 3,
+                        min_height: 20.0,
+                    };
+                    draw_table_header(
+                        ui,
+                        bd_avail_w,
+                        &bd_widths,
+                        BREAKDOWN_COLUMNS,
+                        BREAKDOWN_TABLE_PARAMS,
+                        bd_hdr_style,
+                        |ui, col_idx, _spec| {
+                            let label = match col_idx {
+                                0 => "Plot",
+                                1 => "Resource",
+                                2 => "Count",
+                                3 => "Bytes",
+                                4 => "Δ 1s",
+                                5 => "Δ Sess",
+                                6 => "% Obj",
+                                _ => "",
+                            };
+                            ui.label(RichText::new(label).strong().small());
+                        },
+                    );
+
+                    ScrollArea::vertical()
+                        .id_salt("breakdown_scroll")
+                        .max_height(150.0)
+                        .auto_shrink([false, true])
+                        .show(ui, |ui| {
+                            for (row_idx, entry) in record.resources.iter().enumerate() {
+                                let key = ChartSeriesKey::Resource(entry.type_id);
+                                let mut plotted = vm.enabled_series.contains(&key);
+                                let label = state.history.registry().label(entry.type_id);
+                                let delta_1s = GuiViewModel::compute_delta_for_record(
+                                    &state.history,
+                                    record_idx,
+                                    entry.type_id,
+                                );
+                                let delta_sess = GuiViewModel::compute_session_delta_for_record(
+                                    &state.history,
+                                    record_idx,
+                                    entry.type_id,
+                                );
+                                let pct = (f64::from(entry.count) / total_obj_denom) * 100.0;
+                                let bytes_str = entry
+                                    .bytes_opt()
+                                    .map_or_else(|| "n/a".to_owned(), format_bytes_compact);
+                                let zebra = if row_idx % 2 == 0 {
+                                    Color32::TRANSPARENT
+                                } else {
+                                    pal.bg_card_alt.gamma_multiply(0.45)
+                                };
+                                let row_style = RowStyle::flat(zebra, 2);
+
+                                draw_table_row(
+                                    ui,
+                                    bd_avail_w,
+                                    &bd_widths,
+                                    BREAKDOWN_COLUMNS,
+                                    BREAKDOWN_TABLE_PARAMS,
+                                    row_style,
+                                    |ui, col_idx, _spec| match col_idx {
+                                        0 => {
+                                            if ui
+                                                .add(egui::Checkbox::without_text(&mut plotted))
+                                                .changed()
+                                            {
+                                                vm.toggle_series(key);
+                                            }
+                                        }
+                                        1 => {
+                                            ui.add(egui::Label::new(label).wrap());
+                                        }
+                                        2 => {
+                                            ui.label(
+                                                RichText::new(entry.count.to_string())
+                                                    .monospace()
+                                                    .small(),
+                                            );
+                                        }
+                                        3 => {
+                                            ui.label(
+                                                RichText::new(&bytes_str).monospace().small(),
+                                            );
+                                        }
+                                        4 => {
+                                            ui.label(
+                                                RichText::new(format!("{delta_1s:+}"))
+                                                    .monospace()
+                                                    .small()
+                                                    .color(delta_color(delta_1s, pal)),
+                                            );
+                                        }
+                                        5 => {
+                                            ui.label(
+                                                RichText::new(format!("{delta_sess:+}"))
+                                                    .monospace()
+                                                    .small()
+                                                    .color(delta_color(delta_sess, pal)),
+                                            );
+                                        }
+                                        6 => {
+                                            ui.label(
+                                                RichText::new(format!("{pct:.1}%"))
+                                                    .monospace()
+                                                    .small(),
+                                            );
+                                        }
+                                        _ => {}
+                                    },
+                                );
+                            }
+                        });
+                });
+
+            ui.add_space(6.0);
+
+            // Interactive multi-series plot with O(N) min/max downsampling over 10,000 points.
+            if let Some(clicked_idx) = draw_multi_series_plot(
+                ui,
+                &state.history,
+                state.generation,
+                &vm.enabled_series,
+                vm.selected_history_index,
+                pal,
+                plot_cache,
+            ) {
+                vm.pin_history_index(clicked_idx, state.history.len());
+            }
+
+            ui.add_space(8.0);
+
+            // Dedicated History card: guaranteed 20 visible rows with placeholders + virtualized 10k scroll.
+            let visible_indices = state.history.visible_indices(vm.hide_unchanged);
+            let total_len = state.history.len();
+            let visible_len = visible_indices.len();
+            let hidden_count = total_len.saturating_sub(visible_len);
+            let stats = state.history.unchanged_stats();
+            let purged_total = state.history.purged_unchanged_count();
+            let display_rows = history_display_row_count(visible_len);
+            let placeholder_count = history_placeholder_count(visible_len);
+            let hist_row_height = 21.0_f32;
+            let hist_viewport_h = history_viewport_height(hist_row_height);
+
+            let history_card_resp = Frame::new()
+                .fill(pal.bg_card)
+                .stroke(Stroke::new(1.0_f32, pal.border))
+                .corner_radius(CornerRadius::same(6))
+                .inner_margin(egui::Margin::symmetric(8, 6))
+                .show(ui, |ui| {
+                    ui.horizontal_wrapped(|ui| {
+                        let heading = match vm.lang {
+                            Language::Ru => {
+                                if vm.hide_unchanged {
+                                    format!(
+                                        "История (показано {visible_len} / {total_len}, скрыто {hidden_count})"
+                                    )
+                                } else {
+                                    format!("История (новые сверху: {total_len})")
+                                }
+                            }
+                            Language::En => {
+                                if vm.hide_unchanged {
+                                    format!(
+                                        "History (changed: {visible_len} / {total_len}, hidden: {hidden_count})"
+                                    )
+                                } else {
+                                    format!("History (newest first: {total_len})")
+                                }
+                            }
+                        };
+                        ui.label(RichText::new(heading).strong());
+
+                        if visible_len < MIN_VISIBLE_HISTORY_ROWS {
+                            let slots_lbl = match vm.lang {
+                                Language::Ru => {
+                                    format!("{visible_len} / {MIN_VISIBLE_HISTORY_ROWS} слотов")
+                                }
+                                Language::En => {
+                                    format!("{visible_len} / {MIN_VISIBLE_HISTORY_ROWS} slots")
+                                }
+                            };
+                            ui.label(
+                                RichText::new(slots_lbl)
+                                    .small()
+                                    .monospace()
+                                    .color(pal.text_muted),
+                            );
+                        }
+
+                        if purged_total > 0 {
+                            let badge = match vm.lang {
+                                Language::Ru => format!("Удалено: {purged_total}"),
+                                Language::En => format!("Purged: {purged_total}"),
+                            };
+                            ui.colored_label(
+                                pal.paused_badge,
+                                RichText::new(badge).small().monospace(),
+                            );
+                        }
+
+                        let toggle_lbl = match (vm.lang, vm.hide_unchanged) {
+                            (Language::Ru, false) => "Скрыть без изменений".to_owned(),
+                            (Language::Ru, true) => format!("Показать все (скрыто: {hidden_count})"),
+                            (Language::En, false) => "Hide unchanged".to_owned(),
+                            (Language::En, true) => format!("Show all (hidden: {hidden_count})"),
+                        };
+                        let toggle_tip = match vm.lang {
+                            Language::Ru => "Сравнивает состав ресурсов, байты, статусы, события и метаданные с предыдущим тиком (шум vm_rss_bytes игнорируется). Опорный и новейший снимки всегда остаются видны.",
+                            Language::En => "Compares resource entries, bytes, statuses, events, and metadata against the previous tick (pure vm_rss_bytes jitter is ignored). Anchor and latest snapshots always remain visible.",
+                        };
+                        if ui
+                            .selectable_label(vm.hide_unchanged, toggle_lbl)
+                            .on_hover_text(toggle_tip)
+                            .clicked()
+                        {
+                            vm.toggle_hide_unchanged(&state.history);
+                        }
+
+                        let purge_lbl = match vm.lang {
+                            Language::Ru => {
+                                format!("Удалить без изменений ({})", stats.purgeable_count)
+                            }
+                            Language::En => format!("Delete unchanged ({})", stats.purgeable_count),
+                        };
+                        let purge_tip = match vm.lang {
+                            Language::Ru => "Безвозвратно удаляет промежуточные неизменившиеся снимки, освобождая слоты очереди и память. Новейший и опорный снимки сохраняются.",
+                            Language::En => "Permanently deletes interior unchanged snapshots to free queue slots and memory. Latest and anchor snapshots are preserved.",
+                        };
+                        if ui
+                            .add_enabled(
+                                stats.purgeable_count > 0 && !vm.worker_busy,
+                                egui::Button::new(purge_lbl),
+                            )
+                            .on_hover_text(purge_tip)
+                            .clicked()
+                        {
+                            vm.confirm_purge_unchanged = true;
+                        }
+
+                        let latest_seq = state.history.latest().map_or(0, |r| r.sequence_no);
+                        let top_lbl = match vm.lang {
+                            Language::Ru => format!("↑ К последнему (#{latest_seq})"),
+                            Language::En => format!("↑ Jump to Latest (#{latest_seq})"),
+                        };
+                        if ui
+                            .small_button(top_lbl)
+                            .on_hover_text(match vm.lang {
+                                Language::Ru => "Вернуться к новейшей записи вверху истории",
+                                Language::En => "Scroll history table back to the newest record",
+                            })
+                            .clicked()
+                        {
+                            vm.history_scroll_to_top_requested = true;
+                        }
+
+                        if ui
+                            .small_button(if vm.show_process_drawer {
+                                "Hide Process & Debug"
+                            } else {
+                                "Process & Debug"
+                            })
+                            .clicked()
+                        {
+                            vm.show_process_drawer = !vm.show_process_drawer;
+                        }
                     });
 
-                    for entry in record.resources.iter() {
-                        let key = ChartSeriesKey::Resource(entry.type_id);
-                        let mut plotted = vm.enabled_series.contains(&key);
-                        let label = state.history.registry().label(entry.type_id);
-                        let delta_1s = GuiViewModel::compute_delta_for_record(
-                            &state.history,
-                            record_idx,
-                            entry.type_id,
-                        );
-                        let delta_sess = GuiViewModel::compute_session_delta_for_record(
-                            &state.history,
-                            record_idx,
-                            entry.type_id,
-                        );
-                        let pct = (f64::from(entry.count) / total_obj_denom) * 100.0;
-                        let bytes_str = entry
-                            .bytes_opt()
-                            .map_or_else(|| "n/a".to_owned(), format_bytes_compact);
-
-                        ui.horizontal(|ui| {
-                            if ui
-                                .add_sized(
-                                    [w_plot, 18.0],
-                                    egui::Checkbox::without_text(&mut plotted),
-                                )
-                                .changed()
-                            {
-                                vm.toggle_series(key);
-                            }
-                            ui.add_sized([w_res, 18.0], egui::Label::new(label).wrap());
-                            ui.add_sized(
-                                [w_cnt, 18.0],
-                                egui::Label::new(
-                                    RichText::new(entry.count.to_string()).monospace(),
-                                ),
-                            );
-                            ui.add_sized(
-                                [w_bytes, 18.0],
-                                egui::Label::new(RichText::new(bytes_str).monospace()),
-                            );
-                            ui.add_sized(
-                                [w_d1, 18.0],
-                                egui::Label::new(
-                                    RichText::new(format!("{delta_1s:+}"))
-                                        .monospace()
-                                        .color(delta_color(delta_1s, pal)),
-                                ),
-                            );
-                            ui.add_sized(
-                                [w_ds, 18.0],
-                                egui::Label::new(
-                                    RichText::new(format!("{delta_sess:+}"))
-                                        .monospace()
-                                        .color(delta_color(delta_sess, pal)),
-                                ),
-                            );
-                            ui.add_sized(
-                                [w_pct, 18.0],
-                                egui::Label::new(RichText::new(format!("{pct:.1}%")).monospace()),
-                            );
-                        });
-                    }
-                });
-        });
-
-    ui.add_space(6.0);
-
-    // Interactive multi-series plot with O(N) min/max downsampling over 10,000 points.
-    if let Some(clicked_idx) = draw_multi_series_plot(
-        ui,
-        &state.history,
-        state.generation,
-        &vm.enabled_series,
-        vm.selected_history_index,
-        pal,
-        plot_cache,
-    ) {
-        vm.pin_history_index(clicked_idx, state.history.len());
-    }
-
-    ui.add_space(6.0);
-
-    // Virtualized 10,000-row history table (row 0 = newest record!).
-    let visible_indices = state.history.visible_indices(vm.hide_unchanged);
-    let total_len = state.history.len();
-    let visible_len = visible_indices.len();
-    let hidden_count = total_len.saturating_sub(visible_len);
-    let stats = state.history.unchanged_stats();
-    let purged_total = state.history.purged_unchanged_count();
-
-    ui.horizontal_wrapped(|ui| {
-        let heading = match vm.lang {
-            Language::Ru => {
-                if vm.hide_unchanged {
-                    format!("История (показано {visible_len} / {total_len}, скрыто {hidden_count})")
-                } else {
-                    format!("История (новые сверху: {total_len})")
-                }
-            }
-            Language::En => {
-                if vm.hide_unchanged {
-                    format!(
-                        "History (changed: {visible_len} / {total_len}, hidden: {hidden_count})"
-                    )
-                } else {
-                    format!("History (newest first: {total_len})")
-                }
-            }
-        };
-        ui.label(RichText::new(heading).strong());
-
-        if purged_total > 0 {
-            let badge = match vm.lang {
-                Language::Ru => format!("Удалено: {purged_total}"),
-                Language::En => format!("Purged: {purged_total}"),
-            };
-            ui.colored_label(pal.paused_badge, RichText::new(badge).small().monospace());
-        }
-
-        let toggle_lbl = match (vm.lang, vm.hide_unchanged) {
-            (Language::Ru, false) => "Скрыть без изменений".to_owned(),
-            (Language::Ru, true) => format!("Показать все (скрыто: {hidden_count})"),
-            (Language::En, false) => "Hide unchanged".to_owned(),
-            (Language::En, true) => format!("Show all (hidden: {hidden_count})"),
-        };
-        let toggle_tip = match vm.lang {
-            Language::Ru => "Сравнивает состав ресурсов, байты, статусы, события и метаданные с предыдущим тиком (шум vm_rss_bytes игнорируется). Опорный и новейший снимки всегда остаются видны.",
-            Language::En => "Compares resource entries, bytes, statuses, events, and metadata against the previous tick (pure vm_rss_bytes jitter is ignored). Anchor and latest snapshots always remain visible.",
-        };
-        if ui
-            .selectable_label(vm.hide_unchanged, toggle_lbl)
-            .on_hover_text(toggle_tip)
-            .clicked()
-        {
-            vm.toggle_hide_unchanged(&state.history);
-        }
-
-        let purge_lbl = match vm.lang {
-            Language::Ru => format!("Удалить без изменений ({})", stats.purgeable_count),
-            Language::En => format!("Delete unchanged ({})", stats.purgeable_count),
-        };
-        let purge_tip = match vm.lang {
-            Language::Ru => "Безвозвратно удаляет промежуточные неизменившиеся снимки, освобождая слоты очереди и память. Новейший и опорный снимки сохраняются.",
-            Language::En => "Permanently deletes interior unchanged snapshots to free queue slots and memory. Latest and anchor snapshots are preserved.",
-        };
-        if ui
-            .add_enabled(
-                stats.purgeable_count > 0 && !vm.worker_busy,
-                egui::Button::new(purge_lbl),
-            )
-            .on_hover_text(purge_tip)
-            .clicked()
-        {
-            vm.confirm_purge_unchanged = true;
-        }
-
-        if ui
-            .small_button(if vm.show_process_drawer {
-                "Hide Process & Debug"
-            } else {
-                "Process & Debug"
-            })
-            .clicked()
-        {
-            vm.show_process_drawer = !vm.show_process_drawer;
-        }
-    });
-
-    if vm.confirm_purge_unchanged && stats.purgeable_count > 0 {
-        Frame::new()
-            .fill(pal.orphaned_bg)
-            .stroke(Stroke::new(1.2_f32, pal.growing))
-            .corner_radius(CornerRadius::same(6))
-            .inner_margin(egui::Margin::symmetric(10, 6))
-            .show(ui, |ui| {
-                ui.horizontal_wrapped(|ui| {
-                    let est = format_bytes_compact(stats.estimated_bytes_freed as u64);
-                    let prompt = match vm.lang {
-                        Language::Ru => format!(
-                            "Удалить навсегда {} неизменившихся снимков (~{est})? Новейший и опорный снимки сохранятся.",
-                            stats.purgeable_count
-                        ),
-                        Language::En => format!(
-                            "Permanently delete {} unchanged snapshot(s) (~{est})? Latest & anchor snapshots stay intact.",
-                            stats.purgeable_count
-                        ),
-                    };
-                    ui.colored_label(pal.growing, RichText::new(prompt).strong());
-                    let confirm_lbl = match vm.lang {
-                        Language::Ru => "Удалить навсегда",
-                        Language::En => "Delete permanently",
-                    };
-                    let cancel_lbl = match vm.lang {
-                        Language::Ru => "Отмена",
-                        Language::En => "Cancel",
-                    };
-                    if ui
-                        .button(RichText::new(confirm_lbl).strong().color(pal.orphaned))
-                        .clicked()
-                    {
-                        vm.confirm_purge_unchanged = false;
-                        actions.commands.push(WorkerCommand::PurgeUnchangedHistory);
-                    }
-                    if ui.button(cancel_lbl).clicked() {
-                        vm.confirm_purge_unchanged = false;
-                    }
-                });
-            });
-        ui.add_space(4.0);
-    }
-
-    if vm.show_process_drawer {
-        draw_process_debug_drawer(ui, state, log_buffer, pal);
-        ui.add_space(6.0);
-    }
-
-    let compact_hist = ui.available_width() < 760.0;
-    Frame::new()
-        .fill(pal.bg_card_alt)
-        .corner_radius(CornerRadius::same(4))
-        .inner_margin(egui::Margin::symmetric(8, 3))
-        .show(ui, |ui| {
-            if compact_hist {
-                ui.horizontal_wrapped(|ui| {
-                    ui.label(
-                        RichText::new("# · Timestamp · Objects · Δ Obj · Memory")
-                            .strong()
-                            .small(),
-                    );
-                    ui.label(
-                        RichText::new("(Status · Events on line 2)")
-                            .small()
-                            .color(pal.text_muted),
-                    );
-                });
-            } else {
-                ui.horizontal(|ui| {
-                    ui.add_sized([58.0, 16.0], egui::Label::new(RichText::new("#").strong()));
-                    ui.add_sized(
-                        [168.0, 16.0],
-                        egui::Label::new(RichText::new("Timestamp").strong()),
-                    );
-                    ui.add_sized(
-                        [112.0, 16.0],
-                        egui::Label::new(RichText::new("Status").strong()),
-                    );
-                    ui.add_sized(
-                        [72.0, 16.0],
-                        egui::Label::new(RichText::new("Objects").strong()),
-                    );
-                    ui.add_sized(
-                        [66.0, 16.0],
-                        egui::Label::new(RichText::new("Δ Obj").strong()),
-                    );
-                    ui.add_sized(
-                        [84.0, 16.0],
-                        egui::Label::new(RichText::new("Memory").strong()),
-                    );
-                    ui.label(RichText::new("Events").strong());
-                });
-            }
-        });
-
-    let hist_row_height = if compact_hist { 38.0_f32 } else { 21.0_f32 };
-    ScrollArea::vertical()
-        .id_salt("history_10k_scroll")
-        .auto_shrink([false, false])
-        .show_rows(ui, hist_row_height, visible_len, |ui, range| {
-            for vis_idx in range {
-                let Some(&idx) = visible_indices.get(vis_idx) else {
-                    continue;
-                };
-                let Some(rec) = state.history.get(idx) else {
-                    continue;
-                };
-                let is_selected = vm.selected_history_index == Some(idx)
-                    || (vm.selected_history_index.is_none() && idx == 0);
-                let ts_label = if idx == 0 && state.history.is_record_unchanged(0) {
-                    format!("{} =", rec.local_timestamp())
-                } else {
-                    rec.local_timestamp()
-                };
-                let events_text = if rec.events_slice().is_empty() {
-                    "—".to_owned()
-                } else {
-                    rec.events_slice()
-                        .iter()
-                        .map(|e| e.format_short())
-                        .collect::<Vec<_>>()
-                        .join("; ")
-                };
-
-                let bg = if is_selected {
-                    pal.accent.gamma_multiply(0.18)
-                } else if vis_idx % 2 == 0 {
-                    Color32::TRANSPARENT
-                } else {
-                    pal.bg_card.gamma_multiply(0.55)
-                };
-
-                let resp = Frame::new()
-                    .fill(bg)
-                    .inner_margin(egui::Margin::symmetric(8, 1))
-                    .show(ui, |ui| {
-                        if compact_hist {
-                            ui.vertical(|ui| {
+                    if vm.confirm_purge_unchanged && stats.purgeable_count > 0 {
+                        ui.add_space(4.0);
+                        Frame::new()
+                            .fill(pal.orphaned_bg)
+                            .stroke(Stroke::new(1.2_f32, pal.growing))
+                            .corner_radius(CornerRadius::same(6))
+                            .inner_margin(egui::Margin::symmetric(10, 6))
+                            .show(ui, |ui| {
                                 ui.horizontal_wrapped(|ui| {
-                                    ui.label(
-                                        RichText::new(format!("#{}", rec.sequence_no))
-                                            .monospace()
-                                            .small(),
-                                    );
-                                    ui.label(RichText::new(ts_label).monospace().small());
-                                    ui.label(
-                                        RichText::new(format!("Obj:{}", rec.total_objects))
-                                            .monospace()
-                                            .small(),
-                                    );
-                                    ui.label(
-                                        RichText::new(format!("{:+}", rec.delta_total_objects))
-                                            .monospace()
-                                            .small()
-                                            .color(delta_color(rec.delta_total_objects, pal)),
-                                    );
-                                    ui.label(
-                                        RichText::new(format_bytes_compact(
-                                            rec.total_estimated_bytes,
-                                        ))
-                                        .monospace()
-                                        .small(),
-                                    );
-                                });
-                                ui.horizontal_wrapped(|ui| {
-                                    ui.label(
-                                        RichText::new(rec.process_status.as_str())
-                                            .small()
-                                            .color(pal.text_muted),
-                                    );
-                                    ui.add(
-                                        egui::Label::new(
-                                            RichText::new(events_text)
-                                                .small()
-                                                .color(pal.text_muted),
-                                        )
-                                        .wrap(),
-                                    );
+                                    let est = format_bytes_compact(stats.estimated_bytes_freed as u64);
+                                    let prompt = match vm.lang {
+                                        Language::Ru => format!(
+                                            "Удалить навсегда {} неизменившихся снимков (~{est})? Новейший и опорный снимки сохранятся.",
+                                            stats.purgeable_count
+                                        ),
+                                        Language::En => format!(
+                                            "Permanently delete {} unchanged snapshot(s) (~{est})? Latest & anchor snapshots stay intact.",
+                                            stats.purgeable_count
+                                        ),
+                                    };
+                                    ui.colored_label(pal.growing, RichText::new(prompt).strong());
+                                    let confirm_lbl = match vm.lang {
+                                        Language::Ru => "Удалить навсегда",
+                                        Language::En => "Delete permanently",
+                                    };
+                                    let cancel_lbl = match vm.lang {
+                                        Language::Ru => "Отмена",
+                                        Language::En => "Cancel",
+                                    };
+                                    if ui
+                                        .button(RichText::new(confirm_lbl).strong().color(pal.orphaned))
+                                        .clicked()
+                                    {
+                                        vm.confirm_purge_unchanged = false;
+                                        actions.commands.push(WorkerCommand::PurgeUnchangedHistory);
+                                    }
+                                    if ui.button(cancel_lbl).clicked() {
+                                        vm.confirm_purge_unchanged = false;
+                                    }
                                 });
                             });
-                        } else {
-                            ui.horizontal(|ui| {
-                                ui.add_sized(
-                                    [58.0, 18.0],
-                                    egui::Label::new(
-                                        RichText::new(rec.sequence_no.to_string()).monospace(),
-                                    ),
-                                );
-                                ui.add_sized(
-                                    [168.0, 18.0],
-                                    egui::Label::new(RichText::new(ts_label).monospace()),
-                                );
-                                ui.add_sized(
-                                    [112.0, 18.0],
-                                    egui::Label::new(rec.process_status.as_str()).wrap(),
-                                );
-                                ui.add_sized(
-                                    [72.0, 18.0],
-                                    egui::Label::new(
-                                        RichText::new(rec.total_objects.to_string()).monospace(),
-                                    ),
-                                );
-                                ui.add_sized(
-                                    [66.0, 18.0],
-                                    egui::Label::new(
-                                        RichText::new(format!("{:+}", rec.delta_total_objects))
-                                            .monospace()
-                                            .color(delta_color(rec.delta_total_objects, pal)),
-                                    ),
-                                );
-                                ui.add_sized(
-                                    [84.0, 18.0],
-                                    egui::Label::new(
-                                        RichText::new(format_bytes_compact(
-                                            rec.total_estimated_bytes,
-                                        ))
-                                        .monospace(),
-                                    ),
-                                );
-                                ui.add(
-                                    egui::Label::new(
-                                        RichText::new(events_text).small().color(pal.text_muted),
-                                    )
-                                    .wrap(),
-                                );
-                            });
+                    }
+
+                    if vm.show_process_drawer {
+                        ui.add_space(4.0);
+                        draw_process_debug_drawer(
+                            ui,
+                            state,
+                            log_buffer,
+                            pal,
+                            visible_len,
+                            placeholder_count,
+                            hist_viewport_h,
+                        );
+                    }
+
+                    ui.add_space(4.0);
+
+                    let hist_avail_w = ui.available_width().max(0.0);
+                    let hist_widths =
+                        solve_column_widths(hist_avail_w, HISTORY_COLUMNS, HISTORY_TABLE_PARAMS);
+                    let hist_used_w = hist_widths.iter().sum::<f32>()
+                        + HISTORY_TABLE_PARAMS.total_overhead(HISTORY_COLUMNS.len());
+                    vm.layout_diag.last_table_label = "History";
+                    vm.layout_diag.last_table_avail_pt = hist_avail_w;
+                    vm.layout_diag.last_table_used_pt = hist_used_w;
+
+                    let hist_hdr_style = RowStyle {
+                        fill: pal.bg_card_alt,
+                        hover_fill: None,
+                        stroke: Stroke::new(1.0_f32, pal.border),
+                        corner_radius: CornerRadius::same(4),
+                        v_margin: 3,
+                        min_height: 20.0,
+                    };
+                    draw_table_header(
+                        ui,
+                        hist_avail_w,
+                        &hist_widths,
+                        HISTORY_COLUMNS,
+                        HISTORY_TABLE_PARAMS,
+                        hist_hdr_style,
+                        |ui, col_idx, _spec| {
+                            let label = match (vm.lang, col_idx) {
+                                (_, 0) => "#",
+                                (Language::Ru, 1) => "Время",
+                                (Language::En, 1) => "Timestamp",
+                                (Language::Ru, 2) => "Статус",
+                                (Language::En, 2) => "Status",
+                                (Language::Ru, 3) => "Объекты",
+                                (Language::En, 3) => "Objects",
+                                (Language::Ru, 4) => "Δ Об",
+                                (Language::En, 4) => "Δ Obj",
+                                (Language::Ru, 5) => "Память",
+                                (Language::En, 5) => "Memory",
+                                (Language::Ru, 6) => "События",
+                                (Language::En, 6) => "Events",
+                                _ => "",
+                            };
+                            ui.label(RichText::new(label).strong().small());
+                        },
+                    );
+
+                    let hover_tint = match vm.theme {
+                        ThemeMode::Dark => Color32::from_white_alpha(14),
+                        ThemeMode::Light => Color32::from_black_alpha(10),
+                    };
+                    let placeholder_hint = match (vm.lang, vm.hide_unchanged, watch_state) {
+                        (Language::Ru, true, _) => "Скрыто фильтром без изменений",
+                        (Language::En, true, _) => "Filtered by unchanged toggle",
+                        (Language::Ru, false, WatchState::Active) => {
+                            "Ожидание следующего тика (1с)…"
                         }
-                    })
-                    .response
-                    .interact(egui::Sense::click());
+                        (Language::En, false, WatchState::Active) => {
+                            "Waiting for next 1s sample…"
+                        }
+                        (Language::Ru, false, WatchState::PausedByUser) => "Мониторинг на паузе",
+                        (Language::En, false, WatchState::PausedByUser) => "Watch paused",
+                        (Language::Ru, false, WatchState::PausedDisconnected { .. }) => {
+                            "Соединение разорвано"
+                        }
+                        (Language::En, false, WatchState::PausedDisconnected { .. }) => {
+                            "Disconnected"
+                        }
+                    };
 
-                if resp.clicked() {
-                    if idx == 0 {
-                        vm.return_to_live();
-                    } else {
-                        vm.pin_history_index(idx, total_len);
+                    let mut hist_scroll = ScrollArea::vertical()
+                        .id_salt("history_10k_scroll")
+                        .min_scrolled_height(hist_viewport_h)
+                        .max_height(hist_viewport_h)
+                        .auto_shrink([false, false]);
+                    if vm.history_scroll_to_top_requested {
+                        hist_scroll = hist_scroll.vertical_scroll_offset(0.0);
+                        vm.history_scroll_to_top_requested = false;
                     }
-                }
+
+                    hist_scroll.show_rows(ui, hist_row_height, display_rows, |ui, range| {
+                        for vis_idx in range {
+                            if vis_idx >= visible_len {
+                                // Non-interactive placeholder slot keeping the 20-row window stable.
+                                let bg = if vis_idx % 2 == 0 {
+                                    Color32::TRANSPARENT
+                                } else {
+                                    pal.bg_card_alt.gamma_multiply(0.32)
+                                };
+                                let p_style = RowStyle {
+                                    fill: bg,
+                                    hover_fill: None,
+                                    stroke: Stroke::NONE,
+                                    corner_radius: CornerRadius::ZERO,
+                                    v_margin: 1,
+                                    min_height: hist_row_height,
+                                };
+                                let muted = pal.text_muted.gamma_multiply(0.55);
+                                let _ = draw_table_row_fixed_height(
+                                    ui,
+                                    hist_avail_w,
+                                    &hist_widths,
+                                    HISTORY_COLUMNS,
+                                    HISTORY_TABLE_PARAMS,
+                                    p_style,
+                                    |ui, col_idx, _spec| match col_idx {
+                                        0 => {
+                                            ui.label(RichText::new("·").monospace().small().color(muted));
+                                        }
+                                        6 if vis_idx == visible_len => {
+                                            ui.add(
+                                                egui::Label::new(
+                                                    RichText::new(placeholder_hint)
+                                                        .small()
+                                                        .italics()
+                                                        .color(pal.text_muted),
+                                                )
+                                                .truncate(),
+                                            );
+                                        }
+                                        _ => {
+                                            ui.label(RichText::new("—").monospace().small().color(muted));
+                                        }
+                                    },
+                                );
+                                continue;
+                            }
+
+                            let Some(&idx) = visible_indices.get(vis_idx) else {
+                                continue;
+                            };
+                            let Some(rec) = state.history.get(idx) else {
+                                continue;
+                            };
+                            let is_selected = vm.selected_history_index == Some(idx)
+                                || (vm.selected_history_index.is_none() && idx == 0);
+                            let ts_label = if idx == 0 && state.history.is_record_unchanged(0) {
+                                format!("{} =", rec.local_timestamp())
+                            } else {
+                                rec.local_timestamp()
+                            };
+                            let events_text = if rec.events_slice().is_empty() {
+                                "—".to_owned()
+                            } else {
+                                rec.events_slice()
+                                    .iter()
+                                    .map(|e| e.format_short())
+                                    .collect::<Vec<_>>()
+                                    .join("; ")
+                            };
+
+                            let bg = if is_selected {
+                                pal.accent.gamma_multiply(0.18)
+                            } else if vis_idx % 2 == 0 {
+                                Color32::TRANSPARENT
+                            } else {
+                                pal.bg_card_alt.gamma_multiply(0.45)
+                            };
+                            let r_style = RowStyle {
+                                fill: bg,
+                                hover_fill: Some(hover_tint),
+                                stroke: Stroke::NONE,
+                                corner_radius: CornerRadius::ZERO,
+                                v_margin: 1,
+                                min_height: hist_row_height,
+                            };
+
+                            let resp = draw_table_row_fixed_height(
+                                ui,
+                                hist_avail_w,
+                                &hist_widths,
+                                HISTORY_COLUMNS,
+                                HISTORY_TABLE_PARAMS,
+                                r_style,
+                                |ui, col_idx, _spec| match col_idx {
+                                    0 => {
+                                        ui.add(
+                                            egui::Label::new(
+                                                RichText::new(rec.sequence_no.to_string())
+                                                    .monospace()
+                                                    .small(),
+                                            )
+                                            .truncate(),
+                                        );
+                                    }
+                                    1 => {
+                                        ui.add(
+                                            egui::Label::new(
+                                                RichText::new(&ts_label).monospace().small(),
+                                            )
+                                            .truncate(),
+                                        );
+                                    }
+                                    2 => {
+                                        ui.add(
+                                            egui::Label::new(
+                                                RichText::new(rec.process_status.as_str()).small(),
+                                            )
+                                            .truncate(),
+                                        );
+                                    }
+                                    3 => {
+                                        ui.add(
+                                            egui::Label::new(
+                                                RichText::new(rec.total_objects.to_string())
+                                                    .monospace()
+                                                    .small(),
+                                            )
+                                            .truncate(),
+                                        );
+                                    }
+                                    4 => {
+                                        ui.add(
+                                            egui::Label::new(
+                                                RichText::new(format!(
+                                                    "{:+}",
+                                                    rec.delta_total_objects
+                                                ))
+                                                .monospace()
+                                                .small()
+                                                .color(delta_color(rec.delta_total_objects, pal)),
+                                            )
+                                            .truncate(),
+                                        );
+                                    }
+                                    5 => {
+                                        ui.add(
+                                            egui::Label::new(
+                                                RichText::new(format_bytes_compact(
+                                                    rec.total_estimated_bytes,
+                                                ))
+                                                .monospace()
+                                                .small(),
+                                            )
+                                            .truncate(),
+                                        );
+                                    }
+                                    6 => {
+                                        let lbl = ui.add(
+                                            egui::Label::new(
+                                                RichText::new(&events_text)
+                                                    .small()
+                                                    .color(pal.text_muted),
+                                            )
+                                            .truncate(),
+                                        );
+                                        if events_text != "—" {
+                                            lbl.on_hover_text(&events_text);
+                                        }
+                                    }
+                                    _ => {}
+                                },
+                            )
+                            .interact(egui::Sense::click());
+
+                            if resp.clicked() {
+                                if idx == 0 {
+                                    vm.return_to_live();
+                                } else {
+                                    vm.pin_history_index(idx, total_len);
+                                }
+                            }
+                        }
+                    });
+                });
+
+            if vm.scroll_to_history_requested {
+                history_card_resp.response.scroll_to_me(Some(egui::Align::TOP));
+                vm.scroll_to_history_requested = false;
             }
         });
 }
@@ -2997,6 +3182,9 @@ fn draw_process_debug_drawer(
     state: &SharedGuiState,
     log_buffer: &DebugLogBuffer,
     pal: Palette,
+    visible_len: usize,
+    placeholder_count: usize,
+    viewport_h: f32,
 ) {
     Frame::new()
         .fill(pal.bg_card)
@@ -3109,6 +3297,16 @@ fn draw_process_debug_drawer(
                 .monospace()
                 .small()
                 .color(pal.text_muted),
+            );
+            ui.label(
+                RichText::new(format!(
+                    "History viewport: {MIN_VISIBLE_HISTORY_ROWS} visible rows (real={visible_len}, placeholders={placeholder_count}, retained={}/{}, inner_h={viewport_h:.0} pt)",
+                    state.history.len(),
+                    state.history.max_records(),
+                ))
+                .monospace()
+                .small()
+                .color(pal.accent),
             );
             let _ = log_buffer;
         });
@@ -3662,5 +3860,135 @@ mod layout_tests {
             offenders.is_empty(),
             "forbidden {needle} found in src/gui: {offenders:?}"
         );
+    }
+
+    #[test]
+    fn app_watch_headless_renders_with_0_3_20_200_records_and_no_overflow() {
+        use display_inspector_core::{
+            AppDetailedSnapshot, AppResourceSummary, ContainerKind, HistoryBuffer, LeakStatus,
+            PidSource, ProcessIdentity, ProcessStatus, ResourceBreakdownRow, ResourceKind,
+        };
+
+        let make_snap = |seq: u64| AppDetailedSnapshot {
+            summary: AppResourceSummary {
+                app_name: "demo-app".to_owned(),
+                is_self: false,
+                container: ContainerKind::Native,
+                client_id: 0x0040_0000,
+                client_mask: 0x001f_ffff,
+                pid: Some(4242),
+                process_identity: Some(ProcessIdentity {
+                    pid: 4242,
+                    starttime_ticks: 99,
+                }),
+                process_status: ProcessStatus::Running,
+                total_objects: 10 + seq,
+                pixmap_bytes: (10 + seq) * 4096,
+                other_resource_bytes: 0,
+                total_estimated_bytes: (10 + seq) * 4096,
+                leak_status: if seq >= 5 {
+                    LeakStatus::SuspectedLeak
+                } else {
+                    LeakStatus::Ok
+                },
+                leak_reason: None,
+            },
+            timestamp: "2026-12-27 01:50:00".to_owned(),
+            ppid: Some(1),
+            uid: Some(1000),
+            user_name: Some("user".to_owned()),
+            exe_path: None,
+            cmdline: None,
+            proc_state_char: Some('S'),
+            vm_rss_bytes: Some(1024 * 1024),
+            windows: Vec::new(),
+            resources: vec![
+                ResourceBreakdownRow {
+                    kind: ResourceKind::Pixmap,
+                    count: 5 + seq,
+                    bytes: Some((5 + seq) * 4096),
+                    delta_count: 0,
+                    delta_bytes: None,
+                },
+                ResourceBreakdownRow {
+                    kind: ResourceKind::Other(
+                        "VeryLongCustomExtensionResourceNameThatMustWrapCleanly"
+                            .to_owned()
+                            .into(),
+                    ),
+                    count: 5,
+                    bytes: None,
+                    delta_count: 0,
+                    delta_bytes: None,
+                },
+            ],
+            leak_explanations: Vec::new(),
+            pid_source: PidSource::XResLocalClientPid,
+            open_x11_sockets: Vec::new(),
+            debug_notes: Vec::new(),
+            trace_summary: None,
+        };
+
+        let pal = Palette::for_theme(ThemeMode::Dark);
+        let log_buffer = DebugLogBuffer::new(128);
+        let min_w = compute_min_window_size_pt()[0];
+
+        for count in [0usize, 3, 20, 200] {
+            let mut history = HistoryBuffer::new(DEFAULT_MAX_RECORDS);
+            for i in 0..count {
+                history.record_snapshot(
+                    &make_snap(i as u64),
+                    1_700_000_000 + i as u64,
+                    0,
+                    Vec::new(),
+                );
+            }
+            let state = SharedGuiState {
+                mode: SessionMode::AppWatch {
+                    client_id: 0x0040_0000,
+                    watch_state: WatchState::Active,
+                },
+                history,
+                generation: count as u64,
+                ..SharedGuiState::default()
+            };
+
+            let mut vm = GuiViewModel::new(Language::En, false);
+            vm.show_process_drawer = true;
+            let mut plot_cache = PlotCache::default();
+            let mut actions = ViewActions::default();
+            let ctx = egui::Context::default();
+            let screen = Rect::from_min_max(egui::pos2(0.0, 0.0), egui::pos2(min_w, 520.0));
+            let raw = egui::RawInput {
+                screen_rect: Some(screen),
+                ..Default::default()
+            };
+
+            let _ = ctx.run(raw, |ctx| {
+                egui::CentralPanel::default()
+                    .frame(Frame::NONE)
+                    .show(ctx, |ui| {
+                        draw_app_watch_view(
+                            ui,
+                            &mut vm,
+                            &state,
+                            &log_buffer,
+                            pal,
+                            &mut plot_cache,
+                            &mut actions,
+                        );
+                    });
+            });
+
+            if count > 0 {
+                assert!(
+                    vm.layout_diag.last_table_overflow_pt() <= 0.5,
+                    "count={count}: table `{}` overflowed by {} pt",
+                    vm.layout_diag.last_table_label,
+                    vm.layout_diag.last_table_overflow_pt()
+                );
+                assert_eq!(vm.layout_diag.last_table_label, "History");
+            }
+        }
     }
 }

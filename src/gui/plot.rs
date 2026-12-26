@@ -64,7 +64,7 @@ pub fn draw_multi_series_plot(
     cache: &mut PlotCache,
 ) -> Option<usize> {
     let desired_height = 220.0_f32;
-    let available_width = ui.available_width().max(240.0);
+    let available_width = ui.available_width().max(160.0);
     let (rect, response) = ui.allocate_exact_size(
         Vec2::new(available_width, desired_height),
         Sense::click_and_drag(),

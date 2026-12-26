@@ -15,6 +15,37 @@ use display_inspector_core::{
 use super::fonts::{clamp_zoom, step_zoom, DEFAULT_ZOOM_FACTOR};
 use super::theme::ThemeMode;
 
+/// Minimum number of rows simultaneously visible in the `AppWatch` History viewport.
+/// Empty slots render as non-interactive placeholders until at least 20 samples are retained.
+pub const MIN_VISIBLE_HISTORY_ROWS: usize = 20;
+
+/// Returns how many rows the `History` virtualized viewport displays (real rows + placeholders).
+#[must_use]
+pub const fn history_display_row_count(visible_len: usize) -> usize {
+    if visible_len < MIN_VISIBLE_HISTORY_ROWS {
+        MIN_VISIBLE_HISTORY_ROWS
+    } else {
+        visible_len
+    }
+}
+
+/// Returns how many placeholder slots are needed to pad the `History` viewport to 20 rows.
+#[must_use]
+pub const fn history_placeholder_count(visible_len: usize) -> usize {
+    MIN_VISIBLE_HISTORY_ROWS.saturating_sub(visible_len)
+}
+
+/// Computes the inner scrollable height (in egui points) for exactly `MIN_VISIBLE_HISTORY_ROWS`.
+#[must_use]
+pub fn history_viewport_height(row_height: f32) -> f32 {
+    let safe_row = if row_height.is_finite() && row_height > 0.0 {
+        row_height
+    } else {
+        21.0
+    };
+    safe_row * (MIN_VISIBLE_HISTORY_ROWS as f32)
+}
+
 /// Top-level navigation tabs pinned in the GUI top bar.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
 pub enum TopTab {
@@ -436,6 +467,8 @@ pub struct GuiViewModel {
     pub show_process_drawer: bool,
     pub hide_unchanged: bool,
     pub confirm_purge_unchanged: bool,
+    pub scroll_to_history_requested: bool,
+    pub history_scroll_to_top_requested: bool,
     pub search_query: String,
     pub leaks_only: bool,
     pub sort_key: AppListSortKey,
@@ -475,6 +508,8 @@ impl GuiViewModel {
             show_process_drawer: false,
             hide_unchanged: false,
             confirm_purge_unchanged: false,
+            scroll_to_history_requested: false,
+            history_scroll_to_top_requested: false,
             search_query: String::new(),
             leaks_only: false,
             sort_key: AppListSortKey::LeakStatus,
@@ -1008,5 +1043,32 @@ mod tests {
         assert_eq!(format_uptime_compact(45), "45s");
         assert_eq!(format_uptime_compact(3_665), "1h 1m");
         assert_eq!(format_uptime_compact(90_061), "1d 1h 1m");
+    }
+
+    #[test]
+    fn history_viewport_helpers_and_placeholder_bounds() {
+        assert_eq!(history_display_row_count(0), 20);
+        assert_eq!(history_display_row_count(1), 20);
+        assert_eq!(history_display_row_count(19), 20);
+        assert_eq!(history_display_row_count(20), 20);
+        assert_eq!(history_display_row_count(21), 21);
+        assert_eq!(history_display_row_count(10_000), 10_000);
+
+        assert_eq!(history_placeholder_count(0), 20);
+        assert_eq!(history_placeholder_count(5), 15);
+        assert_eq!(history_placeholder_count(20), 0);
+        assert_eq!(history_placeholder_count(500), 0);
+
+        assert!((history_viewport_height(21.0) - 420.0).abs() <= f32::EPSILON);
+        assert!((history_viewport_height(f32::NAN) - 420.0).abs() <= f32::EPSILON);
+
+        // Attempting to pin a placeholder index outside `0..visible_len` must be a no-op.
+        let mut vm = GuiViewModel::new(Language::En, false);
+        vm.pin_history_index(1, 3);
+        assert_eq!(vm.selected_history_index, Some(1));
+        vm.pin_history_index(5, 3);
+        assert_eq!(vm.selected_history_index, Some(1));
+        vm.pin_history_index(19, 0);
+        assert_eq!(vm.selected_history_index, Some(1));
     }
 }

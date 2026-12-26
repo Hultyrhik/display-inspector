@@ -57,6 +57,56 @@ pub fn app_list_min_table_width_pt() -> f32 {
     min_sum + APP_LIST_TABLE_PARAMS.total_overhead(APP_LIST_COLUMNS.len())
 }
 
+/// Shared spacing parameters for the `AppWatch` History table (header and body rows).
+pub const HISTORY_TABLE_PARAMS: TableLayoutParams = TableLayoutParams {
+    col_gap: 6.0,
+    frame_h_margin: 6.0,
+    reserve_scrollbar: true,
+};
+
+/// Declarative column specification for the `AppWatch` History table (single source of truth).
+pub const HISTORY_COLUMNS: &[ColumnSpec] = &[
+    ColumnSpec::fixed("seq", 44.0, ColumnAlign::Right),
+    ColumnSpec::fixed("timestamp", 142.0, ColumnAlign::Left),
+    ColumnSpec::flex("status", 74.0, Some(116.0), 1.0, ColumnAlign::Left),
+    ColumnSpec::fixed("objects", 54.0, ColumnAlign::Right),
+    ColumnSpec::fixed("delta_obj", 50.0, ColumnAlign::Right),
+    ColumnSpec::fixed("memory", 66.0, ColumnAlign::Right),
+    ColumnSpec::flex("events", 90.0, None, 3.0, ColumnAlign::Left),
+];
+
+/// Minimum width (in egui points) required to render `HISTORY_COLUMNS` without clipping.
+#[must_use]
+pub fn history_min_table_width_pt() -> f32 {
+    let min_sum: f32 = HISTORY_COLUMNS.iter().map(|c| c.min_width).sum();
+    min_sum + HISTORY_TABLE_PARAMS.total_overhead(HISTORY_COLUMNS.len())
+}
+
+/// Shared spacing parameters for the `AppWatch` Resource Breakdown table (header and body rows).
+pub const BREAKDOWN_TABLE_PARAMS: TableLayoutParams = TableLayoutParams {
+    col_gap: 6.0,
+    frame_h_margin: 6.0,
+    reserve_scrollbar: true,
+};
+
+/// Declarative column specification for the `AppWatch` Resource Breakdown table.
+pub const BREAKDOWN_COLUMNS: &[ColumnSpec] = &[
+    ColumnSpec::fixed("plot", 32.0, ColumnAlign::Center),
+    ColumnSpec::flex("resource", 100.0, None, 3.0, ColumnAlign::Left),
+    ColumnSpec::fixed("count", 60.0, ColumnAlign::Right),
+    ColumnSpec::fixed("bytes", 72.0, ColumnAlign::Right),
+    ColumnSpec::fixed("delta_1s", 56.0, ColumnAlign::Right),
+    ColumnSpec::fixed("delta_sess", 60.0, ColumnAlign::Right),
+    ColumnSpec::fixed("pct_obj", 54.0, ColumnAlign::Right),
+];
+
+/// Minimum width (in egui points) required to render `BREAKDOWN_COLUMNS` without clipping.
+#[must_use]
+pub fn breakdown_min_table_width_pt() -> f32 {
+    let min_sum: f32 = BREAKDOWN_COLUMNS.iter().map(|c| c.min_width).sum();
+    min_sum + BREAKDOWN_TABLE_PARAMS.total_overhead(BREAKDOWN_COLUMNS.len())
+}
+
 /// Minimum readable content area height (in egui points).
 pub const MIN_CONTENT_HEIGHT_PT: f32 = 420.0;
 
@@ -941,6 +991,43 @@ mod tests {
                 right_edge_with_reserve <= avail + 0.5,
                 "avail={avail}: right edge {right_edge_with_reserve} exceeds available width"
             );
+        }
+    }
+
+    #[test]
+    fn history_and_breakdown_columns_fit_without_overflow() {
+        for (name, specs, params, min_w) in [
+            (
+                "history",
+                HISTORY_COLUMNS,
+                HISTORY_TABLE_PARAMS,
+                history_min_table_width_pt(),
+            ),
+            (
+                "breakdown",
+                BREAKDOWN_COLUMNS,
+                BREAKDOWN_TABLE_PARAMS,
+                breakdown_min_table_width_pt(),
+            ),
+        ] {
+            let overhead = params.total_overhead(specs.len());
+            assert!(
+                min_w <= APP_WATCH_MIN_WIDTH_PT,
+                "{name} min_w ({min_w}) exceeds APP_WATCH_MIN_WIDTH_PT ({APP_WATCH_MIN_WIDTH_PT})"
+            );
+            for avail in [min_w, 660.0, 920.0, 1280.0, 1920.0] {
+                let widths = solve_column_widths(avail, specs, params);
+                assert_eq!(widths.len(), specs.len());
+                let used = widths.iter().sum::<f32>() + overhead;
+                assert!(
+                    used <= avail + 0.5,
+                    "{name} avail={avail}: overflow used={used} > avail"
+                );
+                assert!(
+                    (used - avail).abs() <= 0.5,
+                    "{name} avail={avail}: expected 100% width fill, used={used}"
+                );
+            }
         }
     }
 }
