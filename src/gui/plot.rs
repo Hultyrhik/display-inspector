@@ -54,12 +54,17 @@ impl PlotCache {
 }
 
 /// Renders the interactive multi-series chart and returns `Some(history_index)` if the user clicked a point.
+///
+/// When `baseline_marker` is `Some((seq_opt, base_total_objects))`, draws a vertical dashed line at
+/// the baseline capture sequence and a horizontal dashed line at the baseline total objects level.
+#[allow(clippy::too_many_arguments)]
 pub fn draw_multi_series_plot(
     ui: &mut Ui,
     history: &HistoryBuffer,
     generation: u64,
     enabled: &BTreeSet<ChartSeriesKey>,
     pinned_history_index: Option<usize>,
+    baseline_marker: Option<(Option<u64>, u64)>,
     pal: Palette,
     cache: &mut PlotCache,
 ) -> Option<usize> {
@@ -213,6 +218,42 @@ pub fn draw_multi_series_plot(
             FontId::monospace(10.0),
             pal.text_muted,
         );
+    }
+
+    // Optional Baseline vertical + horizontal dashed reference lines (task 013).
+    if let Some((base_seq_opt, base_total_objects)) = baseline_marker {
+        let base_color = pal.accent.gamma_multiply(0.85);
+        let dash_stroke = Stroke::new(1.2_f32, base_color);
+        let by = to_screen(min_seq, base_total_objects as f64).y;
+        if by >= plot_rect.top() && by <= plot_rect.bottom() {
+            let mut x = plot_rect.left();
+            while x < plot_rect.right() {
+                let x_end = (x + 6.0).min(plot_rect.right());
+                painter.line_segment([Pos2::new(x, by), Pos2::new(x_end, by)], dash_stroke);
+                x += 10.0;
+            }
+            painter.text(
+                Pos2::new(
+                    plot_rect.left() + 4.0,
+                    (by - 3.0).max(plot_rect.top() + 8.0),
+                ),
+                Align2::LEFT_BOTTOM,
+                format!("Base: {base_total_objects}"),
+                FontId::monospace(9.5),
+                base_color,
+            );
+        }
+        if let Some(bseq) = base_seq_opt {
+            if bseq >= min_seq && bseq <= max_seq {
+                let bx = to_screen(bseq, y_min).x;
+                let mut y = plot_rect.top();
+                while y < plot_rect.bottom() {
+                    let y_end = (y + 5.0).min(plot_rect.bottom());
+                    painter.line_segment([Pos2::new(bx, y), Pos2::new(bx, y_end)], dash_stroke);
+                    y += 9.0;
+                }
+            }
+        }
     }
 
     // Pinned historical snapshot marker.

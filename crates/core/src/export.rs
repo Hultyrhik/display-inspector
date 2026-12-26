@@ -15,6 +15,7 @@ use std::os::unix::fs::FileTypeExt;
 use std::path::{Path, PathBuf};
 use std::time::{SystemTime, UNIX_EPOCH};
 
+use crate::baseline::AppDiff;
 use crate::error::InspectorError;
 use crate::history::{HistoryBuffer, TickRecord};
 use crate::leak::format_bytes_compact;
@@ -33,6 +34,8 @@ pub struct ExportMetadata {
     pub interval_secs: u64,
     pub export_timestamp: TimestampInfo,
     pub disconnect_note: Option<String>,
+    /// Optional active Baseline vs Current comparison rendered in the report.
+    pub baseline_diff: Option<AppDiff>,
 }
 
 impl ExportMetadata {
@@ -46,6 +49,7 @@ impl ExportMetadata {
             interval_secs,
             export_timestamp: current_local_timestamp(),
             disconnect_note: None,
+            baseline_diff: None,
         }
     }
 }
@@ -339,6 +343,12 @@ pub fn write_history_txt<W: Write>(
         }
     }
 
+    if let Some(diff) = &meta.baseline_diff {
+        writeln!(writer)?;
+        writeln!(writer, "--- Baseline vs Current Comparison ---")?;
+        write!(writer, "{}", diff.format_text_section(false))?;
+    }
+
     writeln!(writer)?;
     writeln!(
         writer,
@@ -554,6 +564,7 @@ mod tests {
             interval_secs: 1,
             export_timestamp: resolve_timestamp_with_offset(1_798_286_400, 7 * 3600),
             disconnect_note: None,
+            baseline_diff: None,
         }
     }
 
@@ -641,5 +652,30 @@ mod tests {
             assert_eq!(report.code, crate::ErrorCode::Io);
             assert_eq!(report.remediation_steps.len(), 2);
         }
+    }
+
+    #[test]
+    fn export_includes_baseline_diff_section() {
+        let mut history = HistoryBuffer::new(4);
+        let d1 = sample_detail(5, LeakStatus::Ok, "demo-app");
+        history.record_snapshot(&d1, 1_798_286_400, 0, Vec::new());
+
+        let base_snap = crate::baseline::BaselineSnapshot::from_app_detail(
+            &d1,
+            &resolve_timestamp_with_offset(1_798_286_400, 0),
+            Some(1),
+        );
+        let d2 = sample_detail(12, LeakStatus::SuspectedLeak, "demo-app");
+        history.record_snapshot(&d2, 1_798_286_405, 0, Vec::new());
+
+        let mut meta = sample_meta();
+        meta.baseline_diff = Some(base_snap.diff_app(&d2));
+
+        let mut out = Vec::new();
+        assert!(write_history_txt(&mut out, &history, &meta).is_ok());
+        let text = String::from_utf8_lossy(&out);
+        assert!(text.contains("--- Baseline vs Current Comparison ---"));
+        assert!(text.contains("UNRECLAIMED"));
+        assert!(text.contains("+7"));
     }
 }

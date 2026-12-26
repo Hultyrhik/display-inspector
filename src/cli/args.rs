@@ -83,6 +83,14 @@ pub struct Cli {
     #[arg(short = 'o', long = "output", value_name = "PATH")]
     pub output: Option<PathBuf>,
 
+    /// Save a Baseline ("Before") snapshot JSON file for later comparison.
+    #[arg(long = "save-baseline", value_name = "PATH")]
+    pub save_baseline: Option<PathBuf>,
+
+    /// Compare current snapshot against a previously saved Baseline JSON file.
+    #[arg(long = "diff-baseline", value_name = "PATH")]
+    pub diff_baseline: Option<PathBuf>,
+
     /// Show extended server diagnostics, poll timings, raw XIDs/atoms, and Debug Info log buffer.
     #[arg(short = 'd', long = "debug", global = true)]
     pub debug: bool,

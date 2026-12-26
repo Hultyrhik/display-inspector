@@ -8,8 +8,8 @@ use std::path::PathBuf;
 use std::time::Instant;
 
 use display_inspector_core::{
-    AppListSortKey, DataSourceRecord, ErrorReport, HistoryBuffer, InfoCategory, Language,
-    ResourceKind, ResourceTypeId, SourceAccessStatus, SystemDisplayProfile, TickRecord,
+    AppListSortKey, BaselineSnapshot, DataSourceRecord, ErrorReport, HistoryBuffer, InfoCategory,
+    Language, ResourceKind, ResourceTypeId, SourceAccessStatus, SystemDisplayProfile, TickRecord,
 };
 
 use super::fonts::{clamp_zoom, step_zoom, DEFAULT_ZOOM_FACTOR};
@@ -493,6 +493,8 @@ pub struct GuiViewModel {
     pub active_display_spec: Option<String>,
     pub pending_display_switch: Option<String>,
     pub pending_save_then_switch: Option<String>,
+    pub baseline: Option<BaselineSnapshot>,
+    pub baseline_changed_only: bool,
 }
 
 impl GuiViewModel {
@@ -532,7 +534,15 @@ impl GuiViewModel {
             active_display_spec: std::env::var("DISPLAY").ok().filter(|v| !v.is_empty()),
             pending_display_switch: None,
             pending_save_then_switch: None,
+            baseline: None,
+            baseline_changed_only: false,
         }
+    }
+
+    /// Clears the active Baseline snapshot and resets its `Changed Only` filter.
+    pub fn clear_baseline(&mut self) {
+        self.baseline = None;
+        self.baseline_changed_only = false;
     }
 
     /// Switches top-level tabs without resetting watch mode, history, or filters.

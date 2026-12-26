@@ -3,12 +3,14 @@
 use std::cmp::Ordering;
 
 use display_inspector_core::{
-    explain_auth_candidate, explain_connector, explain_display_env, explain_display_process,
-    explain_display_socket, explain_dri_node, explain_font_item, explain_framebuffer,
-    explain_gpu_adapter, explain_gui_library, explain_os_field, explain_security_field,
-    explain_source_status, format_bytes_compact, format_client_id, format_number_spaced, t,
-    AppListSortKey, AppResourceSummary, DebugLogBuffer, InfoCategory, Language, LeakStatus,
-    LogLevel, ServerHealthLevel, ServerHealthSnapshot, SessionMode, SourceAccessStatus,
+    current_local_timestamp, current_unix_secs, explain_auth_candidate, explain_connector,
+    explain_display_env, explain_display_process, explain_display_socket, explain_dri_node,
+    explain_font_item, explain_framebuffer, explain_gpu_adapter, explain_gui_library,
+    explain_os_field, explain_security_field, explain_source_status, format_bytes_compact,
+    format_client_id, format_delta_pct, format_list_diff_summary, format_number_spaced,
+    format_signed_i64, t, AppListSortKey, AppResourceSummary, BaselineResourceEntry,
+    BaselineSnapshot, DebugLogBuffer, InfoCategory, Language, LeakStatus, LogLevel,
+    ResourceBreakdownRow, ServerHealthLevel, ServerHealthSnapshot, SessionMode, SourceAccessStatus,
     SystemDisplayProfile, TextKey, WatchState, XidSpaceInfo, CLIENT_XID_CRITICAL_PCT,
     CLIENT_XID_WARNING_PCT, DEFAULT_MAX_RECORDS,
 };
@@ -456,6 +458,38 @@ pub fn draw_app_list_view(
             Language::En => "Leaks / orphaned only",
         };
         ui.checkbox(&mut vm.leaks_only, leak_toggle_lbl);
+
+        ui.separator();
+        let set_base_lbl = match vm.lang {
+            Language::Ru => "Set Baseline (До)",
+            Language::En => "Set Baseline",
+        };
+        if ui
+            .add_enabled(
+                state.list_snapshot.is_some(),
+                egui::Button::new(set_base_lbl),
+            )
+            .clicked()
+        {
+            if let Some(snap) = state.list_snapshot.as_ref() {
+                let ts = current_local_timestamp();
+                vm.baseline = Some(BaselineSnapshot::from_client_list(snap, &ts));
+            }
+        }
+        if vm.baseline.is_some() {
+            let clear_lbl = match vm.lang {
+                Language::Ru => "Сброс Baseline",
+                Language::En => "Clear Baseline",
+            };
+            if ui.button(clear_lbl).clicked() {
+                vm.clear_baseline();
+            }
+            let changed_lbl = match vm.lang {
+                Language::Ru => "Только изменившиеся (Δ != 0)",
+                Language::En => "Changed Only (Δ != 0)",
+            };
+            ui.checkbox(&mut vm.baseline_changed_only, changed_lbl);
+        }
     });
 
     ui.add_space(6.0);
@@ -530,7 +564,39 @@ pub fn draw_app_list_view(
         ui.add_space(6.0);
     }
 
-    let rows = filter_and_sort_clients(snap, vm);
+    let list_diff = vm.baseline.as_ref().map(|b| b.diff_list(snap));
+    if let (Some(base), Some(diff)) = (vm.baseline.as_ref(), list_diff.as_ref()) {
+        let elapsed = base.format_elapsed(current_unix_secs());
+        Frame::new()
+            .fill(pal.bg_card_alt)
+            .stroke(Stroke::new(1.0_f32, pal.accent.gamma_multiply(0.5)))
+            .corner_radius(CornerRadius::same(4))
+            .inner_margin(egui::Margin::symmetric(8, 4))
+            .show(ui, |ui| {
+                ui.horizontal_wrapped(|ui| {
+                    ui.label(
+                        RichText::new(format!(
+                            "{} (elapsed: {elapsed})",
+                            format_list_diff_summary(diff)
+                        ))
+                        .monospace()
+                        .small()
+                        .color(pal.accent),
+                    );
+                });
+            });
+        ui.add_space(4.0);
+    }
+
+    let mut rows = filter_and_sort_clients(snap, vm);
+    if vm.baseline_changed_only {
+        if let Some(diff) = list_diff.as_ref() {
+            rows.retain(|c| {
+                diff.find_for_client(c)
+                    .is_some_and(|r| r.status.is_changed())
+            });
+        }
+    }
     let metrics = draw_app_list_table(ui, vm, snap, &rows, pal, actions);
     vm.layout_diag.last_table_label = "AppList";
     vm.layout_diag.last_table_avail_pt = metrics.available_width;
@@ -1042,6 +1108,58 @@ pub fn draw_app_watch_view(
                 .push(WorkerCommand::ExportHistoryTxt { path: None });
         }
 
+        let set_base_lbl = match vm.lang {
+            Language::Ru => "Set Baseline (До)",
+            Language::En => "Set Baseline",
+        };
+        if ui
+            .add_enabled(!state.history.is_empty(), egui::Button::new(set_base_lbl))
+            .clicked()
+        {
+            if let Some(latest) = state.history.latest() {
+                let ts = current_local_timestamp();
+                let resources: Vec<BaselineResourceEntry> = latest
+                    .resources
+                    .iter()
+                    .filter_map(|e| {
+                        let kind = state.history.registry().resolve(e.type_id)?.clone();
+                        Some(BaselineResourceEntry {
+                            kind,
+                            count: u64::from(e.count),
+                            bytes: e.bytes_opt(),
+                        })
+                    })
+                    .collect();
+                vm.baseline = Some(BaselineSnapshot::from_app_summary_and_resources(
+                    latest.meta.client_id,
+                    latest.meta.process_identity,
+                    latest.meta.app_name.clone(),
+                    latest.meta.pid,
+                    latest.process_status,
+                    latest.total_objects,
+                    latest.total_estimated_bytes,
+                    latest.leak_status,
+                    resources,
+                    &ts,
+                    Some(latest.sequence_no),
+                ));
+            }
+        }
+        if vm.baseline.is_some() {
+            let clear_lbl = match vm.lang {
+                Language::Ru => "Clear Baseline",
+                Language::En => "Clear Baseline",
+            };
+            if ui.button(clear_lbl).clicked() {
+                vm.clear_baseline();
+            }
+            let changed_lbl = match vm.lang {
+                Language::Ru => "Changed Only (Δ != 0)",
+                Language::En => "Changed Only (Δ != 0)",
+            };
+            ui.checkbox(&mut vm.baseline_changed_only, changed_lbl);
+        }
+
         if vm.selected_history_index.is_some()
             && ui
                 .button(RichText::new("Return to Live").strong().color(pal.accent))
@@ -1414,6 +1532,181 @@ pub fn draw_app_watch_view(
 
             ui.add_space(6.0);
 
+            // Keep running peak counters up-to-date while a Baseline is active in AppWatch.
+            if let (Some(base), Some(latest)) = (vm.baseline.as_mut(), state.history.latest()) {
+                if base.app.is_some() {
+                    let counts: Vec<_> = latest
+                        .resources
+                        .iter()
+                        .filter_map(|e| {
+                            let kind = state.history.registry().resolve(e.type_id)?.clone();
+                            Some((kind, u64::from(e.count)))
+                        })
+                        .collect();
+                    base.observe_app_sample(
+                        latest.total_objects,
+                        latest.total_estimated_bytes,
+                        &counts,
+                    );
+                }
+            }
+
+            let app_diff = vm.baseline.as_ref().and_then(|base| {
+                base.app.as_ref()?;
+                let latest = state.history.latest()?;
+                let rows: Vec<ResourceBreakdownRow> = latest
+                    .resources
+                    .iter()
+                    .filter_map(|e| {
+                        let kind = state.history.registry().resolve(e.type_id)?.clone();
+                        Some(ResourceBreakdownRow {
+                            kind,
+                            count: u64::from(e.count),
+                            bytes: e.bytes_opt(),
+                            delta_count: 0,
+                            delta_bytes: None,
+                        })
+                    })
+                    .collect();
+                Some(base.diff_app_counts(
+                    latest.total_objects,
+                    latest.total_estimated_bytes,
+                    &rows,
+                ))
+            });
+
+            if let (Some(base), Some(diff)) = (vm.baseline.as_ref(), app_diff.as_ref()) {
+                let elapsed = base.format_elapsed(current_unix_secs());
+                Frame::new()
+                    .fill(pal.bg_card_alt)
+                    .stroke(Stroke::new(1.0_f32, pal.accent.gamma_multiply(0.55)))
+                    .corner_radius(CornerRadius::same(4))
+                    .inner_margin(egui::Margin::symmetric(8, 6))
+                    .show(ui, |ui| {
+                        ui.horizontal_wrapped(|ui| {
+                            ui.label(
+                                RichText::new(format!(
+                                    "Baseline: {} (elapsed: {elapsed}) | Base: {} | Peak: {} | Current: {} | Net Δ: {}",
+                                    diff.baseline_timestamp,
+                                    diff.base_total_objects,
+                                    diff.peak_total_objects,
+                                    diff.current_total_objects,
+                                    format_signed_i64(diff.net_delta_objects),
+                                ))
+                                .monospace()
+                                .small()
+                                .color(if diff.has_unreclaimed_growth() {
+                                    pal.growing
+                                } else {
+                                    pal.accent
+                                }),
+                            );
+                        });
+                        let diff_rows = diff.filtered_rows(vm.baseline_changed_only);
+                        if !diff_rows.is_empty() {
+                            use super::table::ColumnAlign;
+                            const DIFF_COLS: &[ColumnSpec] = &[
+                                ColumnSpec::flex("res", 90.0, None, 2.0, ColumnAlign::Left),
+                                ColumnSpec::fixed("base", 54.0, ColumnAlign::Right),
+                                ColumnSpec::fixed("peak", 54.0, ColumnAlign::Right),
+                                ColumnSpec::fixed("cur", 58.0, ColumnAlign::Right),
+                                ColumnSpec::fixed("net", 64.0, ColumnAlign::Right),
+                                ColumnSpec::fixed("pct", 64.0, ColumnAlign::Right),
+                            ];
+                            let d_avail = ui.available_width().max(240.0);
+                            let d_widths =
+                                solve_column_widths(d_avail, DIFF_COLS, BREAKDOWN_TABLE_PARAMS);
+                            let d_hdr_style = RowStyle::flat(pal.bg_card_alt, 2);
+                            const HEADERS: [&str; 6] =
+                                ["Resource", "Base", "Peak", "Current", "Net Δ", "% Δ"];
+                            draw_table_header(
+                                ui,
+                                d_avail,
+                                &d_widths,
+                                DIFF_COLS,
+                                BREAKDOWN_TABLE_PARAMS,
+                                d_hdr_style,
+                                |ui, col_idx, _| {
+                                    if let Some(title) = HEADERS.get(col_idx) {
+                                        ui.label(
+                                            RichText::new(*title)
+                                                .small()
+                                                .strong()
+                                                .color(pal.text_muted),
+                                        );
+                                    }
+                                },
+                            );
+                            for row in diff_rows {
+                                let delta_col = if row.unreclaimed_growth {
+                                    pal.growing
+                                } else if row.net_delta < 0 {
+                                    pal.ok
+                                } else {
+                                    pal.text_muted
+                                };
+                                draw_table_row(
+                                    ui,
+                                    d_avail,
+                                    &d_widths,
+                                    DIFF_COLS,
+                                    BREAKDOWN_TABLE_PARAMS,
+                                    RowStyle::flat(Color32::TRANSPARENT, 2),
+                                    |ui, col_idx, _| match col_idx {
+                                        0 => {
+                                            ui.label(RichText::new(row.kind.as_str()).small());
+                                        }
+                                        1 => {
+                                            ui.label(
+                                                RichText::new(row.base_count.to_string())
+                                                    .monospace()
+                                                    .small(),
+                                            );
+                                        }
+                                        2 => {
+                                            ui.label(
+                                                RichText::new(row.peak_count.to_string())
+                                                    .monospace()
+                                                    .small(),
+                                            );
+                                        }
+                                        3 => {
+                                            ui.label(
+                                                RichText::new(row.current_count.to_string())
+                                                    .monospace()
+                                                    .small(),
+                                            );
+                                        }
+                                        4 => {
+                                            ui.label(
+                                                RichText::new(format_signed_i64(row.net_delta))
+                                                    .monospace()
+                                                    .small()
+                                                    .color(delta_col),
+                                            );
+                                        }
+                                        5 => {
+                                            ui.label(
+                                                RichText::new(format_delta_pct(row.delta_pct))
+                                                    .monospace()
+                                                    .small()
+                                                    .color(delta_col),
+                                            );
+                                        }
+                                        _ => {}
+                                    },
+                                );
+                            }
+                        }
+                    });
+                ui.add_space(6.0);
+            }
+
+            let baseline_marker = vm
+                .baseline
+                .as_ref()
+                .and_then(|b| b.app.as_ref().map(|a| (b.sequence_no, a.total_objects)));
+
             // Interactive multi-series plot with O(N) min/max downsampling over 10,000 points.
             if let Some(clicked_idx) = draw_multi_series_plot(
                 ui,
@@ -1421,6 +1714,7 @@ pub fn draw_app_watch_view(
                 state.generation,
                 &vm.enabled_series,
                 vm.selected_history_index,
+                baseline_marker,
                 pal,
                 plot_cache,
             ) {

@@ -15,10 +15,11 @@ use std::time::{Duration, Instant};
 
 use crossterm::event::{self, Event, KeyCode, KeyEvent, KeyEventKind, KeyModifiers};
 use display_inspector_core::{
-    discover_displays, format_bytes_compact, format_client_id, sanitize_display_text, t,
-    AppListSortKey, ConnectionTarget, DebugLogBuffer, DiscoveredDisplay, DisplayAvailability,
-    DisplayBackend, InspectorError, Language, LeakStatus, ResourceHistoryStats, ServerHealthLevel,
-    SessionController, SessionMode, TextKey, WatchState, XidSpaceInfo,
+    current_unix_secs, discover_displays, format_bytes_compact, format_client_id,
+    format_signed_i64, sanitize_display_text, t, AppListSortKey, ConnectionTarget, DebugLogBuffer,
+    DiscoveredDisplay, DisplayAvailability, DisplayBackend, InspectorError, Language, LeakStatus,
+    ResourceHistoryStats, ServerHealthLevel, SessionController, SessionMode, TextKey, WatchState,
+    XidSpaceInfo,
 };
 use ratatui::layout::{Constraint, Direction, Layout, Rect};
 use ratatui::style::{Color, Modifier, Style};
@@ -377,6 +378,36 @@ pub fn handle_key_event<B: DisplayBackend>(
                     Some(current_idx)
                 });
             state.overlay = TuiOverlay::DisplayPicker;
+            return;
+        }
+        KeyCode::Char('b') => {
+            if controller.capture_baseline() {
+                if let Some(base) = controller.baseline() {
+                    state.status_message = Some(format!("Baseline set: {}", base.timestamp));
+                }
+            } else {
+                state.status_message = Some("No snapshot available for baseline".to_owned());
+            }
+            return;
+        }
+        KeyCode::Char('B') => {
+            if controller.baseline().is_some() {
+                controller.clear_baseline();
+                state.status_message = Some("Baseline cleared".to_owned());
+            }
+            return;
+        }
+        KeyCode::Char('f') => {
+            if controller.baseline().is_some() {
+                let on = controller.toggle_baseline_changed_only();
+                state.status_message = Some(if on {
+                    "Filter: changed only (Δ != 0)".to_owned()
+                } else {
+                    "Filter: show all rows".to_owned()
+                });
+            } else {
+                state.status_message = Some("Set a baseline first with 'b'".to_owned());
+            }
             return;
         }
         KeyCode::Char('?') => {
@@ -951,8 +982,18 @@ fn draw_app_list<B: DisplayBackend>(
         format!(" | Filter: '{}'", ls.search_query)
     };
     let leaks_tag = if ls.leaks_only { " | LEAKS-ONLY" } else { "" };
+    let list_diff = controller.current_list_diff();
+    let changed_only = controller.baseline_changed_only();
+    let baseline_tag = controller
+        .baseline()
+        .map(|b| {
+            let elapsed = b.format_elapsed(current_unix_secs());
+            let filter = if changed_only { " [Δ≠0]" } else { "" };
+            format!(" | Baseline: {} (elapsed: {elapsed}){filter}", b.timestamp)
+        })
+        .unwrap_or_default();
     let header_line2 = format!(
-        "Sort: {} {sort_arrow}{filter_tag}{leaks_tag}",
+        "Sort: {} {sort_arrow}{filter_tag}{leaks_tag}{baseline_tag}",
         sort_key_label(ls.sort_key)
     );
 
@@ -993,7 +1034,19 @@ fn draw_app_list<B: DisplayBackend>(
     );
 
     // Table
-    let filtered = ls.filtered_clients();
+    let filtered: Vec<_> = ls
+        .filtered_clients()
+        .into_iter()
+        .filter(|c| {
+            if !changed_only {
+                return true;
+            }
+            match &list_diff {
+                Some(d) => d.find_for_client(c).is_some_and(|r| r.status.is_changed()),
+                None => true,
+            }
+        })
+        .collect();
     clamp_table_selection(&mut state.list_table, filtered.len());
 
     let table_block = bordered_block("Applications", state);
@@ -1072,15 +1125,31 @@ fn draw_app_list<B: DisplayBackend>(
         .highlight_symbol(state.glyphs.marker_selected);
         frame.render_stateful_widget(table, chunks[1], &mut state.list_table);
     } else {
-        let header = Row::new(vec![
-            "App Name",
-            "PID",
-            "Client ID",
-            "Status",
-            "Objects",
-            "Memory",
-            "Leak Status",
-        ])
+        let d_lbl = state.glyphs.delta_label;
+        let has_base = list_diff.is_some();
+        let header = if has_base {
+            Row::new(vec![
+                "App Name".to_owned(),
+                "PID".to_owned(),
+                "Client ID".to_owned(),
+                "Status".to_owned(),
+                "Base".to_owned(),
+                "Objects".to_owned(),
+                format!("{d_lbl} vs Base"),
+                "Memory".to_owned(),
+                "Leak Status".to_owned(),
+            ])
+        } else {
+            Row::new(vec![
+                "App Name".to_owned(),
+                "PID".to_owned(),
+                "Client ID".to_owned(),
+                "Status".to_owned(),
+                "Objects".to_owned(),
+                "Memory".to_owned(),
+                "Leak Status".to_owned(),
+            ])
+        }
         .style(
             Style::default()
                 .fg(state.palette.accent)
@@ -1092,20 +1161,68 @@ fn draw_app_list<B: DisplayBackend>(
                 let name = sanitize_display_text(&format_client_badge_name(c));
                 let pid = c.pid.map_or_else(|| "-".to_owned(), |p| p.to_string());
                 let leak_text = format_leak_badge(c.leak_status, state.glyphs);
-                Row::new(vec![
-                    Cell::from(name),
-                    Cell::from(pid),
-                    Cell::from(format_client_id(c.client_id)),
-                    Cell::from(c.process_status.as_str()),
-                    Cell::from(c.total_objects.to_string()),
-                    Cell::from(format_bytes_compact(c.total_estimated_bytes)),
-                    Cell::from(leak_text).style(state.palette.leak_style(c.leak_status)),
-                ])
+                if let Some(diff) = &list_diff {
+                    let row_diff = diff.find_for_client(c);
+                    let base_str =
+                        row_diff.map_or_else(|| "-".to_owned(), |r| r.base_objects.to_string());
+                    let delta_val = row_diff.map_or(0, |r| r.delta_objects);
+                    let delta_str = row_diff.map_or_else(
+                        || "+NEW".to_owned(),
+                        |r| {
+                            if r.base_leak_status.is_none() {
+                                format!("+NEW ({})", format_signed_i64(r.delta_objects))
+                            } else {
+                                format_signed_i64(r.delta_objects)
+                            }
+                        },
+                    );
+                    let delta_style = if delta_val > 0 {
+                        Style::default()
+                            .fg(state.palette.warn)
+                            .add_modifier(Modifier::BOLD)
+                    } else if delta_val < 0 {
+                        Style::default().fg(state.palette.ok)
+                    } else {
+                        Style::default()
+                    };
+                    Row::new(vec![
+                        Cell::from(name),
+                        Cell::from(pid),
+                        Cell::from(format_client_id(c.client_id)),
+                        Cell::from(c.process_status.as_str()),
+                        Cell::from(base_str),
+                        Cell::from(c.total_objects.to_string()),
+                        Cell::from(delta_str).style(delta_style),
+                        Cell::from(format_bytes_compact(c.total_estimated_bytes)),
+                        Cell::from(leak_text).style(state.palette.leak_style(c.leak_status)),
+                    ])
+                } else {
+                    Row::new(vec![
+                        Cell::from(name),
+                        Cell::from(pid),
+                        Cell::from(format_client_id(c.client_id)),
+                        Cell::from(c.process_status.as_str()),
+                        Cell::from(c.total_objects.to_string()),
+                        Cell::from(format_bytes_compact(c.total_estimated_bytes)),
+                        Cell::from(leak_text).style(state.palette.leak_style(c.leak_status)),
+                    ])
+                }
             })
             .collect();
-        let table = Table::new(
-            rows,
-            [
+        let widths: Vec<Constraint> = if has_base {
+            vec![
+                Constraint::Min(18),
+                Constraint::Length(7),
+                Constraint::Length(11),
+                Constraint::Length(14),
+                Constraint::Length(7),
+                Constraint::Length(8),
+                Constraint::Length(11),
+                Constraint::Length(10),
+                Constraint::Length(16),
+            ]
+        } else {
+            vec![
                 Constraint::Min(20),
                 Constraint::Length(7),
                 Constraint::Length(11),
@@ -1113,12 +1230,13 @@ fn draw_app_list<B: DisplayBackend>(
                 Constraint::Length(8),
                 Constraint::Length(10),
                 Constraint::Length(16),
-            ],
-        )
-        .header(header)
-        .block(table_block)
-        .row_highlight_style(state.palette.selected_row_style())
-        .highlight_symbol(state.glyphs.marker_selected);
+            ]
+        };
+        let table = Table::new(rows, widths)
+            .header(header)
+            .block(table_block)
+            .row_highlight_style(state.palette.selected_row_style())
+            .highlight_symbol(state.glyphs.marker_selected);
         frame.render_stateful_widget(table, chunks[1], &mut state.list_table);
     }
 
@@ -1215,8 +1333,18 @@ fn draw_app_watch<B: DisplayBackend>(
         .map(|r| sanitize_display_text(&r.meta.app_name))
         .unwrap_or_else(|| "<loading>".to_owned());
 
+    let app_diff = controller.current_app_diff();
+    let changed_only = controller.baseline_changed_only();
+    let baseline_tag = controller
+        .baseline()
+        .map(|b| {
+            let elapsed = b.format_elapsed(current_unix_secs());
+            let filter = if changed_only { " [Δ≠0]" } else { "" };
+            format!(" | Baseline: {} (elapsed: {elapsed}){filter}", b.timestamp)
+        })
+        .unwrap_or_default();
     let top_line = format!(
-        "Auto-refresh: 1s ({mode_label}) | Records: {} / {} | Latest: {latest_ts}",
+        "Auto-refresh: 1s ({mode_label}) | Records: {} / {} | Latest: {latest_ts}{baseline_tag}",
         history.len(),
         history.max_records()
     );
@@ -1313,53 +1441,108 @@ fn draw_app_watch<B: DisplayBackend>(
         format!("Resources (Row {} @ {ts})", selected_idx + 1)
     };
     let d_lbl = state.glyphs.delta_label;
-    let res_header = Row::new(vec![
-        "Type".to_owned(),
-        "Count".to_owned(),
-        "Bytes".to_owned(),
-        format!("{d_lbl} Tick"),
-        format!("{d_lbl} Sess"),
-    ])
+    let has_app_diff = app_diff.is_some();
+    let res_header = if has_app_diff {
+        Row::new(vec![
+            "Type".to_owned(),
+            "Base".to_owned(),
+            "Count".to_owned(),
+            format!("{d_lbl} Base"),
+            format!("{d_lbl} Tick"),
+            "Bytes".to_owned(),
+        ])
+    } else {
+        Row::new(vec![
+            "Type".to_owned(),
+            "Count".to_owned(),
+            "Bytes".to_owned(),
+            format!("{d_lbl} Tick"),
+            format!("{d_lbl} Sess"),
+        ])
+    }
     .style(
         Style::default()
             .fg(state.palette.accent)
             .add_modifier(Modifier::BOLD),
     );
-    let res_rows: Vec<Row<'_>> = deltas
-        .iter()
-        .map(|d| {
-            let label = history.registry().label(d.type_id);
-            let sess_delta = summary_stats
-                .iter()
-                .find(|s| s.type_id == d.type_id)
-                .map_or(0, |s| ResourceHistoryStats::net_delta(*s));
-            let row_style = if d.delta_count > 0 || sess_delta > 0 {
-                Style::default().fg(state.palette.warn)
-            } else {
-                Style::default()
-            };
-            Row::new(vec![
-                Cell::from(label.to_owned()),
-                Cell::from(d.count.to_string()),
-                Cell::from(d.bytes.map_or_else(|| "-".to_owned(), format_bytes_compact)),
-                Cell::from(format_signed(d.delta_count)),
-                Cell::from(format_signed(sess_delta)),
-            ])
-            .style(row_style)
-        })
-        .collect();
-    let res_table = Table::new(
-        res_rows,
-        [
+    let res_rows: Vec<Row<'_>> = if let Some(diff) = &app_diff {
+        diff.filtered_rows(changed_only)
+            .into_iter()
+            .map(|r| {
+                let tick_d = history
+                    .registry()
+                    .lookup(&r.kind)
+                    .and_then(|id| deltas.iter().find(|d| d.type_id == id))
+                    .map_or(0, |d| d.delta_count);
+                let row_style = if r.unreclaimed_growth {
+                    Style::default()
+                        .fg(state.palette.warn)
+                        .add_modifier(Modifier::BOLD)
+                } else if r.net_delta < 0 {
+                    Style::default().fg(state.palette.ok)
+                } else {
+                    Style::default()
+                };
+                Row::new(vec![
+                    Cell::from(r.kind.as_str().to_owned()),
+                    Cell::from(r.base_count.to_string()),
+                    Cell::from(r.current_count.to_string()),
+                    Cell::from(format_signed_i64(r.net_delta)),
+                    Cell::from(format_signed(tick_d)),
+                    Cell::from(
+                        r.current_bytes
+                            .map_or_else(|| "-".to_owned(), format_bytes_compact),
+                    ),
+                ])
+                .style(row_style)
+            })
+            .collect()
+    } else {
+        deltas
+            .iter()
+            .map(|d| {
+                let label = history.registry().label(d.type_id);
+                let sess_delta = summary_stats
+                    .iter()
+                    .find(|s| s.type_id == d.type_id)
+                    .map_or(0, |s| ResourceHistoryStats::net_delta(*s));
+                let row_style = if d.delta_count > 0 || sess_delta > 0 {
+                    Style::default().fg(state.palette.warn)
+                } else {
+                    Style::default()
+                };
+                Row::new(vec![
+                    Cell::from(label.to_owned()),
+                    Cell::from(d.count.to_string()),
+                    Cell::from(d.bytes.map_or_else(|| "-".to_owned(), format_bytes_compact)),
+                    Cell::from(format_signed(d.delta_count)),
+                    Cell::from(format_signed(sess_delta)),
+                ])
+                .style(row_style)
+            })
+            .collect()
+    };
+    let res_widths: Vec<Constraint> = if has_app_diff {
+        vec![
+            Constraint::Min(10),
+            Constraint::Length(6),
+            Constraint::Length(7),
+            Constraint::Length(8),
+            Constraint::Length(7),
+            Constraint::Length(9),
+        ]
+    } else {
+        vec![
             Constraint::Min(10),
             Constraint::Length(7),
             Constraint::Length(9),
             Constraint::Length(8),
             Constraint::Length(8),
-        ],
-    )
-    .header(res_header)
-    .block(bordered_block(&res_title, state));
+        ]
+    };
+    let res_table = Table::new(res_rows, res_widths)
+        .header(res_header)
+        .block(bordered_block(&res_title, state));
     frame.render_widget(res_table, mid_chunks[0]);
 
     // Virtualized history table (newest always row 1 = index 0)

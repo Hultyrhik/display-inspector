@@ -21,11 +21,13 @@ use clap::error::ErrorKind;
 use clap::Parser;
 use display_inspector_core::{
     app_version, cleanup_retained_client, current_local_timestamp, discover_displays,
-    format_bytes_compact, format_client_id, format_display_table, init_logging, run_demo_leak,
-    run_test_app, sanitize_display_text, ssh_forward_warning, t, ConnectionTarget, DebugLogBuffer,
-    DemoLeakConfig, DemoLeakResource, DisplayBackend, ElementLeakTracker, InspectorError, Language,
-    LeakStatus, LogLevel, SessionController, SystemDisplayProfile, TestAppConfig, TestAppScenario,
-    TextKey, VisualCaptureConfig, X11Backend, DEFAULT_LOG_CAPACITY,
+    format_bytes_compact, format_client_id, format_display_table, format_list_diff_summary,
+    format_signed_bytes_i64, format_signed_i64, init_logging, run_demo_leak, run_test_app,
+    sanitize_display_text, ssh_forward_warning, t, AppDiff, BaselineSnapshot, ConnectionTarget,
+    DebugLogBuffer, DemoLeakConfig, DemoLeakResource, DisplayBackend, ElementLeakTracker,
+    InspectorError, Language, LeakStatus, ListDiff, LogLevel, SessionController,
+    SystemDisplayProfile, TestAppConfig, TestAppScenario, TextKey, VisualCaptureConfig, X11Backend,
+    DEFAULT_LOG_CAPACITY,
 };
 
 use args::{generate_completions, generate_manpage, Cli, Commands, DemoLeakArgs, TestAppArgs};
@@ -258,7 +260,32 @@ fn run_non_interactive(
     let mut handle = stdout.lock();
 
     if !has_selection {
+        if let Some(save_path) = cli.save_baseline.as_deref() {
+            let baseline = BaselineSnapshot::from_client_list(&snapshot, &ts);
+            if let Err(err) = baseline.save_to_file(save_path) {
+                let report = err.to_report(lang);
+                let _ = write_stderr_safe(&report.format_human(lang, cli.debug));
+                return ExitCode::FAILURE;
+            }
+            let _ = write_stderr_safe(&format!(
+                "Saved list baseline ({} clients) to {}\n",
+                baseline.clients.len(),
+                save_path.display()
+            ));
+        }
         let _ = write_client_list_once(&mut handle, &snapshot, &ts, opts, Some(log_buffer));
+        if let Some(diff_path) = cli.diff_baseline.as_deref() {
+            let baseline = match BaselineSnapshot::load_from_file(diff_path) {
+                Ok(b) => b,
+                Err(err) => {
+                    let report = err.to_report(lang);
+                    let _ = write_stderr_safe(&report.format_human(lang, cli.debug));
+                    return ExitCode::FAILURE;
+                }
+            };
+            let diff = baseline.diff_list(&snapshot);
+            write_list_diff_section(&mut handle, &diff);
+        }
         let _ = handle.flush();
         return ExitCode::SUCCESS;
     }
@@ -280,7 +307,33 @@ fn run_non_interactive(
             let client_id = snapshot.clients[idx].client_id;
             let _ = controller.enter_watch(client_id, Instant::now());
             if let Some(detail) = snapshot.details_by_client.get(&client_id) {
+                if let Some(save_path) = cli.save_baseline.as_deref() {
+                    let baseline = BaselineSnapshot::from_app_detail(detail, &ts, Some(1));
+                    if let Err(err) = baseline.save_to_file(save_path) {
+                        let report = err.to_report(lang);
+                        let _ = write_stderr_safe(&report.format_human(lang, cli.debug));
+                        return ExitCode::FAILURE;
+                    }
+                    let _ = write_stderr_safe(&format!(
+                        "Saved app baseline ({}) to {}\n",
+                        detail.summary.app_name,
+                        save_path.display()
+                    ));
+                }
                 let _ = write_app_detail_once(&mut handle, detail, &ts, opts, Some(log_buffer));
+                if let Some(diff_path) = cli.diff_baseline.as_deref() {
+                    let baseline = match BaselineSnapshot::load_from_file(diff_path) {
+                        Ok(b) => b,
+                        Err(err) => {
+                            let report = err.to_report(lang);
+                            let _ = write_stderr_safe(&report.format_human(lang, cli.debug));
+                            return ExitCode::FAILURE;
+                        }
+                    };
+                    let diff = baseline.diff_app(detail);
+                    controller.set_baseline(baseline);
+                    write_app_diff_section(&mut handle, &diff);
+                }
                 let _ = handle.flush();
             }
             if let Some(out_path) = cli.output.as_deref() {
@@ -838,4 +891,36 @@ fn run_inspect_visual(
             ExitCode::FAILURE
         }
     }
+}
+
+fn write_list_diff_section(writer: &mut impl Write, diff: &ListDiff) {
+    let _ = writeln!(writer);
+    let _ = writeln!(writer, "--- Baseline vs Current (Client List) ---");
+    let _ = writeln!(writer, "{}", format_list_diff_summary(diff));
+    let _ = writeln!(
+        writer,
+        "{:<24} {:>7} {:<10} {:<9} {:>8} {:>8} {:>10} {:>12}",
+        "APP_NAME", "PID", "CLIENT_ID", "DIFF", "BASE", "CURRENT", "Δ vs BASE", "MEM Δ"
+    );
+    for row in &diff.rows {
+        let pid_str = row.pid.map_or_else(|| "-".to_owned(), |p| p.to_string());
+        let _ = writeln!(
+            writer,
+            "{:<24} {:>7} {:<10} {:<9} {:>8} {:>8} {:>10} {:>12}",
+            sanitize_display_text(&row.app_name),
+            pid_str,
+            format_client_id(row.client_id),
+            row.status.as_str(),
+            row.base_objects,
+            row.current_objects,
+            format_signed_i64(row.delta_objects),
+            format_signed_bytes_i64(row.delta_bytes),
+        );
+    }
+}
+
+fn write_app_diff_section(writer: &mut impl Write, diff: &AppDiff) {
+    let _ = writeln!(writer);
+    let _ = writeln!(writer, "--- Baseline vs Current Comparison ---");
+    let _ = write!(writer, "{}", diff.format_text_section(false));
 }

@@ -16,9 +16,11 @@
 //! - [`time`]: unified local wall-clock timestamp formatting (`YYYY-MM-DD HH:MM:SS` + `UTC±HH:MM`).
 //! - [`history`]: compact `O(1)` 10,000-record ring buffer (`HistoryBuffer`, `< 5 MiB`).
 //! - [`export`]: streaming atomic `.txt` history exporter with secret redaction.
+//! - [`baseline`]: Baseline & Diff ("Before / After") engine with JSON save/load.
 //! - [`session`]: unified `SessionController` state machine for CLI and GUI.
 
 pub mod backend;
+pub mod baseline;
 pub mod display_discovery;
 pub mod error;
 pub mod export;
@@ -39,6 +41,12 @@ pub mod visual;
 pub use backend::{
     is_transient_x11_error, select_client_pid, AtomCache, DisplayBackend, MockBackend, ResolvedPid,
     X11Backend, MAX_ATOM_CACHE_ENTRIES,
+};
+pub use baseline::{
+    compute_app_diff, compute_app_diff_from_rows, compute_list_diff, format_delta_pct,
+    format_list_diff_summary, format_signed_bytes_i64, format_signed_i64, AppDiff, AppDiffRow,
+    BaselineAppEntry, BaselineClientEntry, BaselineResourceEntry, BaselineSnapshot, ClientMatchKey,
+    ListDiff, ListDiffRow, ListDiffStatus, BASELINE_SCHEMA_VERSION,
 };
 pub use display_discovery::{
     discover_displays, format_display_table, inspect_xauthority_file, is_kde_xauth_name,

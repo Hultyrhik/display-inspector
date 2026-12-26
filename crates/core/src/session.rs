@@ -14,6 +14,7 @@ use std::path::Path;
 use std::time::{Duration, Instant};
 
 use crate::backend::DisplayBackend;
+use crate::baseline::{AppDiff, BaselineResourceEntry, BaselineSnapshot, ListDiff};
 use crate::error::{ErrorReport, InspectorError};
 use crate::export::{
     default_export_filename as make_default_filename, export_history_txt, ExportMetadata,
@@ -262,6 +263,8 @@ pub struct SessionController<B: DisplayBackend> {
     last_server_health: Option<ServerHealthSnapshot>,
     last_error: Option<ErrorReport>,
     last_disconnect_note: Option<String>,
+    baseline: Option<BaselineSnapshot>,
+    baseline_changed_only: bool,
 }
 
 impl<B: DisplayBackend> SessionController<B> {
@@ -282,6 +285,8 @@ impl<B: DisplayBackend> SessionController<B> {
             last_server_health: None,
             last_error: None,
             last_disconnect_note: None,
+            baseline: None,
+            baseline_changed_only: false,
         }
     }
 
@@ -308,6 +313,8 @@ impl<B: DisplayBackend> SessionController<B> {
             last_server_health: None,
             last_error: None,
             last_disconnect_note: None,
+            baseline: None,
+            baseline_changed_only: false,
         })
     }
 
@@ -377,6 +384,8 @@ impl<B: DisplayBackend> SessionController<B> {
         self.last_server_health = None;
         self.last_error = None;
         self.last_disconnect_note = None;
+        self.baseline = None;
+        self.baseline_changed_only = false;
     }
 
     /// Returns the next monotonic auto-refresh deadline.
@@ -565,6 +574,18 @@ impl<B: DisplayBackend> SessionController<B> {
                 let record =
                     self.history
                         .record_snapshot(&detail, ts.unix_secs, ts.utc_offset_secs, events);
+                if let Some(baseline) = &mut self.baseline {
+                    let counts: Vec<(crate::model::ResourceKind, u64)> = detail
+                        .resources
+                        .iter()
+                        .map(|r| (r.kind.clone(), r.count))
+                        .collect();
+                    baseline.observe_app_sample(
+                        detail.summary.total_objects,
+                        detail.summary.total_estimated_bytes,
+                        &counts,
+                    );
+                }
                 self.last_error = None;
 
                 Ok(WatchTickOutcome {
@@ -640,7 +661,119 @@ impl<B: DisplayBackend> SessionController<B> {
             self.watch_interval.as_secs().max(1),
         );
         meta.disconnect_note = self.last_disconnect_note.clone();
+        meta.baseline_diff = self.current_app_diff();
         export_history_txt(path, &self.history, &meta)
+    }
+
+    /// Returns the active baseline snapshot, if any.
+    #[must_use]
+    pub const fn baseline(&self) -> Option<&BaselineSnapshot> {
+        self.baseline.as_ref()
+    }
+
+    /// Returns whether the `Changed Only (Δ != 0)` baseline filter is active.
+    #[must_use]
+    pub const fn baseline_changed_only(&self) -> bool {
+        self.baseline_changed_only
+    }
+
+    /// Toggles the `Changed Only (Δ != 0)` baseline filter.
+    pub fn toggle_baseline_changed_only(&mut self) -> bool {
+        self.baseline_changed_only = !self.baseline_changed_only;
+        self.baseline_changed_only
+    }
+
+    /// Explicitly sets whether the `Changed Only (Δ != 0)` baseline filter is active.
+    pub fn set_baseline_changed_only(&mut self, enabled: bool) {
+        self.baseline_changed_only = enabled;
+    }
+
+    /// Captures or overwrites the baseline snapshot from the current mode (`AppList` or `AppWatch`).
+    /// Returns `true` if a baseline was captured.
+    pub fn capture_baseline(&mut self) -> bool {
+        let ts = current_local_timestamp();
+        match &self.mode {
+            SessionMode::AppList => {
+                if let Some(snap) = &self.list_state.snapshot {
+                    self.baseline = Some(BaselineSnapshot::from_client_list(snap, &ts));
+                    return true;
+                }
+                false
+            }
+            SessionMode::AppWatch { .. } => {
+                if let Some(latest) = self.history.latest() {
+                    let resources: Vec<BaselineResourceEntry> = latest
+                        .resources
+                        .iter()
+                        .filter_map(|e| {
+                            let kind = self.history.registry().resolve(e.type_id)?.clone();
+                            Some(BaselineResourceEntry {
+                                kind,
+                                count: u64::from(e.count),
+                                bytes: e.bytes_opt(),
+                            })
+                        })
+                        .collect();
+                    self.baseline = Some(BaselineSnapshot::from_app_summary_and_resources(
+                        latest.meta.client_id,
+                        latest.meta.process_identity,
+                        latest.meta.app_name.clone(),
+                        latest.meta.pid,
+                        latest.process_status,
+                        latest.total_objects,
+                        latest.total_estimated_bytes,
+                        latest.leak_status,
+                        resources,
+                        &ts,
+                        Some(latest.sequence_no),
+                    ));
+                    return true;
+                }
+                false
+            }
+        }
+    }
+
+    /// Installs a previously loaded [`BaselineSnapshot`] directly into this session.
+    pub fn set_baseline(&mut self, baseline: BaselineSnapshot) {
+        self.baseline = Some(baseline);
+    }
+
+    /// Clears the active baseline snapshot and resets the `Changed Only` filter.
+    pub fn clear_baseline(&mut self) {
+        self.baseline = None;
+        self.baseline_changed_only = false;
+    }
+
+    /// Computes a [`ListDiff`] between the active baseline and the current list snapshot.
+    #[must_use]
+    pub fn current_list_diff(&self) -> Option<ListDiff> {
+        let baseline = self.baseline.as_ref()?;
+        let snap = self.list_state.snapshot.as_ref()?;
+        Some(baseline.diff_list(snap))
+    }
+
+    /// Computes an [`AppDiff`] between the active baseline and the latest watch record.
+    #[must_use]
+    pub fn current_app_diff(&self) -> Option<AppDiff> {
+        let baseline = self.baseline.as_ref()?;
+        baseline.app.as_ref()?;
+        let latest = self.history.latest()?;
+        let rows: Vec<crate::model::ResourceBreakdownRow> = latest
+            .resources
+            .iter()
+            .filter_map(|e| {
+                let kind = self.history.registry().resolve(e.type_id)?.clone();
+                Some(crate::model::ResourceBreakdownRow {
+                    kind,
+                    count: u64::from(e.count),
+                    bytes: e.bytes_opt(),
+                    delta_count: 0,
+                    delta_bytes: None,
+                })
+            })
+            .collect();
+        Some(baseline.diff_app_counts(latest.total_objects, latest.total_estimated_bytes, &rows))
     }
 
     /// Permanently removes strictly interior unchanged snapshots from the history queue
