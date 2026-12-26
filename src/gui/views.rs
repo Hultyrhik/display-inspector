@@ -403,6 +403,7 @@ pub fn draw_top_tab_bar(
             vm.confirm_purge_unchanged = false;
             vm.watch_sub_tab = AppWatchSubTab::Overview;
             vm.visual.reset_for_client();
+            vm.stop_record_trace();
             actions.commands.push(WorkerCommand::ExitWatch);
         } else if tab == TopTab::SystemDisplay && vm.system_profile.is_none() && !vm.worker_busy {
             actions.commands.push(WorkerCommand::RefreshSystemProfile);
@@ -1209,6 +1210,7 @@ pub fn draw_app_watch_view(
             vm.hide_unchanged = false;
             vm.confirm_purge_unchanged = false;
             vm.visual.reset_for_client();
+            vm.stop_record_trace();
             actions.commands.push(WorkerCommand::ExitWatch);
         }
 
@@ -1401,7 +1403,7 @@ pub fn draw_app_watch_view(
         }
     });
 
-    // Sub-tabs (clean extension hook for Task 029: Visual Elements viewer).
+    // Sub-tabs (Overview / Visual Elements / XID Lifecycle RECORD).
     ui.add_space(4.0);
     ui.horizontal_wrapped(|ui| {
         let ov_lbl = match vm.lang {
@@ -1411,6 +1413,10 @@ pub fn draw_app_watch_view(
         let vis_lbl = match vm.lang {
             Language::Ru => "Визуальный обзор",
             Language::En => "Visual Elements",
+        };
+        let rec_lbl = match vm.lang {
+            Language::Ru => "Жизненный цикл XID (RECORD)",
+            Language::En => "XID Lifecycle (RECORD)",
         };
         if ui
             .selectable_label(vm.watch_sub_tab == AppWatchSubTab::Overview, ov_lbl)
@@ -1424,11 +1430,22 @@ pub fn draw_app_watch_view(
         {
             vm.watch_sub_tab = AppWatchSubTab::VisualElements;
         }
+        if ui
+            .selectable_label(vm.watch_sub_tab == AppWatchSubTab::RecordLifecycle, rec_lbl)
+            .clicked()
+        {
+            vm.watch_sub_tab = AppWatchSubTab::RecordLifecycle;
+        }
     });
     ui.separator();
 
     if vm.watch_sub_tab == AppWatchSubTab::VisualElements {
         super::visual_view::draw_visual_tab(ui, vm, client_id, pal, actions);
+        return;
+    }
+    if vm.watch_sub_tab == AppWatchSubTab::RecordLifecycle {
+        vm.visual.clear_textures();
+        draw_record_lifecycle_tab(ui, vm, client_id, pal);
         return;
     }
     // Closing the visual tab releases all GPU textures (0 VRAM leaks in the inspector itself).
@@ -1880,6 +1897,283 @@ pub fn draw_app_watch_view(
             });
             if let Some(clicked_idx) = clicked_plot_idx {
                 vm.pin_history_index(clicked_idx, state.history.len());
+            }
+        });
+}
+
+fn draw_record_lifecycle_tab(ui: &mut Ui, vm: &mut GuiViewModel, client_id: u32, pal: Palette) {
+    use super::table::{
+        draw_table_header, draw_table_row, solve_column_widths, ColumnAlign, ColumnSpec, RowStyle,
+        TableLayoutParams,
+    };
+    use display_inspector_core::{ConnectionTarget, RecordSession, TraceEventKind};
+
+    const UNFREED_COLS: &[ColumnSpec] = &[
+        ColumnSpec::fixed("xid", 94.0, ColumnAlign::Left),
+        ColumnSpec::flex("type", 76.0, Some(120.0), 1.0, ColumnAlign::Left),
+        ColumnSpec::flex("request", 120.0, None, 2.0, ColumnAlign::Left),
+        ColumnSpec::fixed("created", 142.0, ColumnAlign::Left),
+        ColumnSpec::fixed("age", 64.0, ColumnAlign::Right),
+        ColumnSpec::fixed("status", 96.0, ColumnAlign::Center),
+    ];
+    const EVENT_COLS: &[ColumnSpec] = &[
+        ColumnSpec::fixed("seq", 52.0, ColumnAlign::Right),
+        ColumnSpec::fixed("time", 142.0, ColumnAlign::Left),
+        ColumnSpec::flex("kind", 96.0, Some(136.0), 1.0, ColumnAlign::Left),
+        ColumnSpec::flex("request", 120.0, None, 2.0, ColumnAlign::Left),
+        ColumnSpec::fixed("xid", 94.0, ColumnAlign::Left),
+        ColumnSpec::flex("type", 76.0, Some(120.0), 1.0, ColumnAlign::Left),
+    ];
+    const PARAMS: TableLayoutParams = TableLayoutParams {
+        col_gap: 6.0,
+        frame_h_margin: 6.0,
+        reserve_scrollbar: true,
+    };
+
+    let (is_running, snapshot) = vm
+        .record_session
+        .lock()
+        .ok()
+        .map(|guard| {
+            if let Some(ref rec) = *guard {
+                (rec.is_running(), Some(rec.snapshot()))
+            } else {
+                (false, None)
+            }
+        })
+        .unwrap_or((false, None));
+
+    ui.horizontal_wrapped(|ui| {
+        let btn_lbl = if is_running {
+            match vm.lang {
+                Language::Ru => "■ Остановить XID Trace",
+                Language::En => "■ Stop XID Trace",
+            }
+        } else {
+            match vm.lang {
+                Language::Ru => "● Запустить XID Trace (RECORD)",
+                Language::En => "● Start XID Trace (RECORD)",
+            }
+        };
+        if ui
+            .button(RichText::new(btn_lbl).strong().color(if is_running {
+                pal.orphaned
+            } else {
+                pal.accent
+            }))
+            .clicked()
+        {
+            if is_running {
+                vm.stop_record_trace();
+                vm.record_last_error = None;
+            } else {
+                let target = ConnectionTarget {
+                    display: vm.active_display_spec.clone(),
+                    ..ConnectionTarget::default()
+                };
+                match RecordSession::start(&target, client_id) {
+                    Ok(session) => {
+                        vm.record_last_error = None;
+                        if let Ok(mut guard) = vm.record_session.lock() {
+                            *guard = Some(session);
+                        }
+                    }
+                    Err(err) => {
+                        vm.record_last_error = Some(err.to_string());
+                    }
+                }
+            }
+        }
+
+        let sort_lbl = match (vm.lang, vm.record_sort_age_desc) {
+            (Language::Ru, true) => "Возраст ↓",
+            (Language::Ru, false) => "Возраст ↑",
+            (Language::En, true) => "Age ↓",
+            (Language::En, false) => "Age ↑",
+        };
+        if ui.small_button(sort_lbl).clicked() {
+            vm.record_sort_age_desc = !vm.record_sort_age_desc;
+        }
+    });
+
+    if let Some(ref err) = vm.record_last_error {
+        ui.add_space(4.0);
+        Frame::new()
+            .fill(pal.orphaned_bg)
+            .stroke(Stroke::new(1.0_f32, pal.orphaned))
+            .corner_radius(4.0)
+            .inner_margin(8.0)
+            .show(ui, |ui| {
+                ui.label(
+                    RichText::new(format!("RECORD unavailable: {err}"))
+                        .color(pal.orphaned)
+                        .strong(),
+                );
+            });
+    }
+
+    ui.add_space(6.0);
+    let Some(mut snap) = snapshot else {
+        let hint = match vm.lang {
+            Language::Ru => {
+                "Перехват X11 RECORD выключен (opt-in). Нажмите «Запустить XID Trace», чтобы видеть конкретные Create*/Free* запросы и возраст неосвобождённых XID."
+            }
+            Language::En => {
+                "X11 RECORD tracing is opt-in and currently stopped. Click 'Start XID Trace' to capture Create*/Free* requests and unfreed XID ages."
+            }
+        };
+        ui.label(RichText::new(hint).color(pal.text_muted));
+        return;
+    };
+
+    if !vm.record_sort_age_desc {
+        snap.active_xids
+            .sort_by(|a, b| a.age_secs.cmp(&b.age_secs).then_with(|| a.xid.cmp(&b.xid)));
+    }
+
+    ui.label(
+        RichText::new(format!(
+            "Tracked since {} | Active unfreed: {} | Events: {} (created={}, freed={}, pre_existing={}, overflow={}, malformed={})",
+            snap.tracked_since,
+            snap.active_xids.len(),
+            snap.total_events,
+            snap.created_count,
+            snap.freed_count,
+            snap.freed_pre_existing_count,
+            snap.overflow_dropped_count,
+            snap.malformed_packets_count
+        ))
+        .small()
+        .color(pal.text_muted),
+    );
+    if let Some(ref err) = snap.error {
+        ui.label(RichText::new(err).small().color(pal.growing));
+    }
+
+    ScrollArea::vertical()
+        .id_salt("record_lifecycle_page_scroll")
+        .auto_shrink([false, false])
+        .show(ui, |ui| {
+            let avail = ui.available_width();
+            let unfreed_widths = solve_column_widths(avail, UNFREED_COLS, PARAMS);
+
+            ui.add_space(4.0);
+            ui.label(
+                RichText::new(match vm.lang {
+                    Language::Ru => format!("Неосвобождённые XID ({})", snap.active_xids.len()),
+                    Language::En => format!("Unfreed XIDs ({})", snap.active_xids.len()),
+                })
+                .strong(),
+            );
+            let hdr_labels: &[&str] = match vm.lang {
+                Language::Ru => &["XID", "Тип", "Запрос", "Создан", "Возраст", "Статус"],
+                Language::En => &["XID", "Type", "Request", "Created", "Age", "Status"],
+            };
+            draw_table_header(
+                ui,
+                avail,
+                &unfreed_widths,
+                UNFREED_COLS,
+                PARAMS,
+                RowStyle::flat(pal.bg_card_alt, 3),
+                |ui, col, _| {
+                    let lbl = hdr_labels.get(col).copied().unwrap_or("");
+                    ui.label(RichText::new(lbl).small().strong().color(pal.text_muted));
+                },
+            );
+            for (idx, entry) in snap.active_xids.iter().take(200).enumerate() {
+                let bg = if idx % 2 == 0 {
+                    pal.bg_card
+                } else {
+                    pal.bg_card_alt
+                };
+                let xid_s = format_client_id(entry.xid);
+                let age_s = format!("{}s", entry.age_secs);
+                let cells: [&str; 6] = [
+                    &xid_s,
+                    entry.resource_kind.as_str(),
+                    entry.request_name,
+                    &entry.created_at_display,
+                    &age_s,
+                    entry.status.as_str(),
+                ];
+                draw_table_row(
+                    ui,
+                    avail,
+                    &unfreed_widths,
+                    UNFREED_COLS,
+                    PARAMS,
+                    RowStyle::flat(bg, 2),
+                    |ui, col, _| {
+                        let txt = cells.get(col).copied().unwrap_or("");
+                        ui.label(RichText::new(txt).small().color(pal.text_primary));
+                    },
+                );
+            }
+
+            ui.add_space(10.0);
+            ui.label(
+                RichText::new(match vm.lang {
+                    Language::Ru => {
+                        format!("Лента запросов (новейшие сверху: {})", snap.events.len())
+                    }
+                    Language::En => {
+                        format!("Live Request Feed (newest first: {})", snap.events.len())
+                    }
+                })
+                .strong(),
+            );
+            let ev_widths = solve_column_widths(avail, EVENT_COLS, PARAMS);
+            let ev_hdr: &[&str] = match vm.lang {
+                Language::Ru => &["#", "Время", "Событие", "Запрос", "XID", "Тип"],
+                Language::En => &["#", "Time", "Kind", "Request", "XID", "Type"],
+            };
+            draw_table_header(
+                ui,
+                avail,
+                &ev_widths,
+                EVENT_COLS,
+                PARAMS,
+                RowStyle::flat(pal.bg_card_alt, 3),
+                |ui, col, _| {
+                    let lbl = ev_hdr.get(col).copied().unwrap_or("");
+                    ui.label(RichText::new(lbl).small().strong().color(pal.text_muted));
+                },
+            );
+            for (idx, ev) in snap.events.iter().take(200).enumerate() {
+                let bg = if idx % 2 == 0 {
+                    pal.bg_card
+                } else {
+                    pal.bg_card_alt
+                };
+                let fg = match ev.kind {
+                    TraceEventKind::Created => pal.growing,
+                    TraceEventKind::Freed => pal.ok,
+                    TraceEventKind::FreedPreExisting => pal.text_muted,
+                    TraceEventKind::OverflowDropped => pal.orphaned,
+                };
+                let seq_s = ev.seq.to_string();
+                let xid_s = format_client_id(ev.xid);
+                let cells: [&str; 6] = [
+                    &seq_s,
+                    &ev.timestamp_display,
+                    ev.kind.as_str(),
+                    ev.request_name,
+                    &xid_s,
+                    ev.resource_kind.as_str(),
+                ];
+                draw_table_row(
+                    ui,
+                    avail,
+                    &ev_widths,
+                    EVENT_COLS,
+                    PARAMS,
+                    RowStyle::flat(bg, 2),
+                    |ui, col, _| {
+                        let txt = cells.get(col).copied().unwrap_or("");
+                        ui.label(RichText::new(txt).small().color(fg));
+                    },
+                );
             }
         });
 }

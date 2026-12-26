@@ -340,6 +340,7 @@ impl GuiApp {
                     self.vm.confirm_purge_unchanged = false;
                     self.vm.watch_sub_tab = viewmodel::AppWatchSubTab::Overview;
                     self.vm.visual.reset_for_client();
+                    self.vm.stop_record_trace();
                     actions.commands.push(WorkerCommand::ExitWatch);
                 }
             }

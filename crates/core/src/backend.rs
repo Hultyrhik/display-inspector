@@ -144,7 +144,7 @@ impl AtomCache {
 /// would hang forever on a frozen Xorg server or GPU driver lockup. `TimedStream` uses
 /// `rustix::event::poll` with a bounded `Timespec` (100% safe Rust, zero `unsafe`).
 #[derive(Debug)]
-struct TimedStream {
+pub(crate) struct TimedStream {
     inner: DefaultStream,
     timeout: Duration,
 }
@@ -333,35 +333,75 @@ pub struct X11Backend {
     prev_details: BTreeMap<u32, AppDetailedSnapshot>,
 }
 
-impl X11Backend {
-    /// Connects to the X11 display described by `target`, negotiates `XRes` (v1.2 or v1.0),
-    /// and probes available display extensions.
-    pub fn connect(target: ConnectionTarget) -> Result<Self, InspectorError> {
-        let display_label = target.display_label();
-        let timeout_ms = u64::try_from(target.io_timeout.as_millis()).unwrap_or(u64::MAX);
+/// Opens a pure-Rust timeout-guarded X11 connection using the project's shared
+/// `unix:/` transport, `XAUTHORITY` discovery, and `TimedStream` wrapper.
+///
+/// Returns `(connection, screen_index, is_local_connection)`.
+pub(crate) fn connect_timed_x11(
+    target: &ConnectionTarget,
+) -> Result<(RustConnection<TimedStream>, usize, bool), InspectorError> {
+    let display_label = target.display_label();
+    let timeout_ms = u64::try_from(target.io_timeout.as_millis()).unwrap_or(u64::MAX);
 
-        let mut last_io_err: Option<io::Error> = None;
-        let mut connected: Option<(RustConnection<TimedStream>, usize)> = None;
-        let is_local_connection: bool;
+    let mut last_io_err: Option<io::Error> = None;
+    let mut connected: Option<(RustConnection<TimedStream>, usize)> = None;
+    let is_local_connection: bool;
 
-        if let Some(raw_unix_path) = target
-            .display
-            .as_deref()
-            .and_then(|spec| spec.strip_prefix("unix:"))
-            .filter(|path| path.starts_with('/'))
-        {
-            is_local_connection = true;
-            let addr = ConnectAddress::Socket(raw_unix_path.to_owned());
+    if let Some(raw_unix_path) = target
+        .display
+        .as_deref()
+        .and_then(|spec| spec.strip_prefix("unix:"))
+        .filter(|path| path.starts_with('/'))
+    {
+        is_local_connection = true;
+        let addr = ConnectAddress::Socket(raw_unix_path.to_owned());
+        match DefaultStream::connect(&addr) {
+            Ok((raw_stream, (family, address))) => {
+                let stream = TimedStream::new(raw_stream, target.io_timeout);
+                let (auth_name, auth_data) =
+                    load_xauth_credentials(target.xauthority.as_deref(), family, &address, 0)?;
+                match RustConnection::connect_to_stream_with_auth_info(
+                    stream, 0, auth_name, auth_data,
+                ) {
+                    Ok(conn) => {
+                        connected = Some((conn, 0));
+                    }
+                    Err(err) => {
+                        return Err(map_connect_error(err, &display_label, timeout_ms));
+                    }
+                }
+            }
+            Err(err) => {
+                last_io_err = Some(err);
+            }
+        }
+    } else {
+        let parsed = parse_display(target.display.as_deref()).map_err(|err| {
+            InspectorError::DisplayConnect {
+                target: display_label.clone(),
+                detail: format!("failed to parse DISPLAY: {err}"),
+            }
+        })?;
+        let screen_num = usize::from(parsed.screen);
+        is_local_connection =
+            parsed.host.is_empty() || parsed.host == "unix" || parsed.host == "localhost";
+
+        for addr in parsed.connect_instruction() {
             match DefaultStream::connect(&addr) {
                 Ok((raw_stream, (family, address))) => {
                     let stream = TimedStream::new(raw_stream, target.io_timeout);
-                    let (auth_name, auth_data) =
-                        load_xauth_credentials(target.xauthority.as_deref(), family, &address, 0)?;
+                    let (auth_name, auth_data) = load_xauth_credentials(
+                        target.xauthority.as_deref(),
+                        family,
+                        &address,
+                        parsed.display,
+                    )?;
                     match RustConnection::connect_to_stream_with_auth_info(
-                        stream, 0, auth_name, auth_data,
+                        stream, screen_num, auth_name, auth_data,
                     ) {
                         Ok(conn) => {
-                            connected = Some((conn, 0));
+                            connected = Some((conn, screen_num));
+                            break;
                         }
                         Err(err) => {
                             return Err(map_connect_error(err, &display_label, timeout_ms));
@@ -372,58 +412,32 @@ impl X11Backend {
                     last_io_err = Some(err);
                 }
             }
-        } else {
-            let parsed = parse_display(target.display.as_deref()).map_err(|err| {
-                InspectorError::DisplayConnect {
-                    target: display_label.clone(),
-                    detail: format!("failed to parse DISPLAY: {err}"),
-                }
-            })?;
-            let screen_num = usize::from(parsed.screen);
-            is_local_connection =
-                parsed.host.is_empty() || parsed.host == "unix" || parsed.host == "localhost";
-
-            for addr in parsed.connect_instruction() {
-                match DefaultStream::connect(&addr) {
-                    Ok((raw_stream, (family, address))) => {
-                        let stream = TimedStream::new(raw_stream, target.io_timeout);
-                        let (auth_name, auth_data) = load_xauth_credentials(
-                            target.xauthority.as_deref(),
-                            family,
-                            &address,
-                            parsed.display,
-                        )?;
-                        match RustConnection::connect_to_stream_with_auth_info(
-                            stream, screen_num, auth_name, auth_data,
-                        ) {
-                            Ok(conn) => {
-                                connected = Some((conn, screen_num));
-                                break;
-                            }
-                            Err(err) => {
-                                return Err(map_connect_error(err, &display_label, timeout_ms));
-                            }
-                        }
-                    }
-                    Err(err) => {
-                        last_io_err = Some(err);
-                    }
-                }
-            }
         }
+    }
 
-        let (conn, screen_idx) = match connected {
-            Some(pair) => pair,
-            None => {
-                let detail = last_io_err
-                    .map(|e| e.to_string())
-                    .unwrap_or_else(|| "no reachable X11 socket or address".to_owned());
-                return Err(InspectorError::DisplayConnect {
-                    target: display_label,
-                    detail,
-                });
-            }
-        };
+    let (conn, screen_idx) = match connected {
+        Some(pair) => pair,
+        None => {
+            let detail = last_io_err
+                .map(|e| e.to_string())
+                .unwrap_or_else(|| "no reachable X11 socket or address".to_owned());
+            return Err(InspectorError::DisplayConnect {
+                target: display_label,
+                detail,
+            });
+        }
+    };
+
+    Ok((conn, screen_idx, is_local_connection))
+}
+
+impl X11Backend {
+    /// Connects to the X11 display described by `target`, negotiates `XRes` (v1.2 or v1.0),
+    /// and probes available display extensions.
+    pub fn connect(target: ConnectionTarget) -> Result<Self, InspectorError> {
+        let display_label = target.display_label();
+        let timeout_ms = u64::try_from(target.io_timeout.as_millis()).unwrap_or(u64::MAX);
+        let (conn, screen_idx, is_local_connection) = connect_timed_x11(&target)?;
 
         let root_window = conn
             .setup()

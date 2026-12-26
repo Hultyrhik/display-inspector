@@ -566,6 +566,7 @@ fn run_interactive_tui(
         initial_conflict,
         xauthority: cli.xauthority.clone(),
         initial_status: initial_ssh_warn,
+        trace_xid: cli.trace_xid,
     };
 
     let res = run_tui_loop_with_switcher(

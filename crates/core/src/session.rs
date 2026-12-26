@@ -373,6 +373,12 @@ impl<B: DisplayBackend> SessionController<B> {
         self.lang = lang;
     }
 
+    /// Returns the connection target of the active backend.
+    #[must_use]
+    pub fn backend_target(&self) -> &crate::model::ConnectionTarget {
+        self.backend.target()
+    }
+
     /// Switches to a new display backend, cleanly resetting watch mode, history, and cached snapshots.
     pub fn replace_backend(&mut self, backend: B) {
         self.backend = backend;

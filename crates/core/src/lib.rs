@@ -34,6 +34,7 @@ pub mod leak;
 pub mod logging;
 pub mod model;
 pub mod procfs;
+pub mod record;
 pub mod server_health;
 pub mod session;
 pub mod system_explain;
@@ -122,6 +123,18 @@ pub use procfs::{
     parse_proc_status, probe_process, resolve_app_name, verify_process_identity,
     verify_process_identity_from_stat, ProcStatInfo, ProcStatusInfo, ProcessDetails,
     ProcessIdentityCheck, ProcessProbeResult,
+};
+pub use record::{
+    decode_x11_request_packet, decode_x11_request_packet_with_endian, decode_x11_request_stream,
+    parse_x11_request_frame, ExtensionOpcodes, RecordSession, RecordTraceSnapshot, TraceEventEntry,
+    TraceEventKind, TrackedXidEntry, TrackedXidStatus, XidRequestOp, XidTraceState,
+    DEFAULT_MAX_ACTIVE_XIDS, DEFAULT_MAX_TRACE_EVENTS, DEFAULT_RECORD_DATA_IO_TIMEOUT,
+    OPCODE_CREATE_COLORMAP, OPCODE_CREATE_CURSOR, OPCODE_CREATE_GC, OPCODE_CREATE_GLYPH_CURSOR,
+    OPCODE_CREATE_PIXMAP, OPCODE_CREATE_WINDOW, OPCODE_DESTROY_WINDOW, OPCODE_FREE_COLORMAP,
+    OPCODE_FREE_CURSOR, OPCODE_FREE_GC, OPCODE_FREE_PIXMAP, RENDER_MINOR_CREATE_ANIM_CURSOR,
+    RENDER_MINOR_CREATE_CURSOR, RENDER_MINOR_CREATE_GLYPH_SET, RENDER_MINOR_CREATE_PICTURE,
+    RENDER_MINOR_FREE_GLYPH_SET, RENDER_MINOR_FREE_PICTURE, SHM_MINOR_ATTACH, SHM_MINOR_ATTACH_FD,
+    SHM_MINOR_CREATE_PIXMAP, SHM_MINOR_DETACH,
 };
 pub use server_health::{
     client_xid_pool_pct, compute_server_health, extract_wm_proxy_counts, format_number_spaced,

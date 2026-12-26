@@ -18,8 +18,8 @@ use display_inspector_core::{
     current_unix_secs, discover_displays, format_bytes_compact, format_client_id,
     format_signed_i64, sanitize_display_text, t, AppListSortKey, ConnectionTarget, DebugLogBuffer,
     DiscoveredDisplay, DisplayAvailability, DisplayBackend, InspectorError, Language, LeakStatus,
-    ResourceHistoryStats, ServerHealthLevel, SessionController, SessionMode, TextKey, WatchState,
-    XidSpaceInfo,
+    RecordSession, ResourceHistoryStats, ServerHealthLevel, SessionController, SessionMode,
+    TextKey, WatchState, XidSpaceInfo,
 };
 use ratatui::layout::{Constraint, Direction, Layout, Rect};
 use ratatui::style::{Color, Modifier, Style};
@@ -139,6 +139,7 @@ pub struct TuiOptions {
     pub initial_conflict: Option<(String, Vec<u32>)>,
     pub xauthority: Option<PathBuf>,
     pub initial_status: Option<String>,
+    pub trace_xid: bool,
 }
 
 /// Pure UI view state separate from [`SessionController`].
@@ -161,6 +162,10 @@ pub struct TuiState {
     pub should_quit: bool,
     pub follow_latest: bool,
     pub hide_unchanged: bool,
+    pub record_session: Option<RecordSession>,
+    pub record_unfreed_only: bool,
+    pub record_auto_start: bool,
+    pub record_last_error: Option<String>,
 }
 
 impl TuiState {
@@ -201,6 +206,10 @@ impl TuiState {
             should_quit: false,
             follow_latest: true,
             hide_unchanged: false,
+            record_session: None,
+            record_unfreed_only: true,
+            record_auto_start: opts.trace_xid,
+            record_last_error: None,
         }
     }
 }
@@ -239,7 +248,19 @@ where
 
     loop {
         if shutdown.load(Ordering::SeqCst) || state.should_quit {
+            if let Some(mut rec) = state.record_session.take() {
+                let _ = rec.stop();
+            }
             break;
+        }
+
+        // Auto-start opt-in RECORD XID tracing when entering AppWatch with --trace-xid.
+        if state.record_auto_start {
+            if let SessionMode::AppWatch { client_id, .. } = controller.mode() {
+                state.record_auto_start = false;
+                let target = controller.backend_target().clone();
+                start_or_report_record_trace(&mut state, &target, *client_id);
+            }
         }
 
         // Poll watch target only when SessionController says its monotonic deadline is due.
@@ -282,6 +303,9 @@ where
         }
 
         if let Some(new_target) = state.pending_display_switch.take() {
+            if let Some(mut rec) = state.record_session.take() {
+                let _ = rec.stop();
+            }
             let label = new_target.display_label();
             match connect_fn(&new_target) {
                 Ok(new_backend) => {
@@ -686,10 +710,34 @@ fn handle_app_watch_key<B: DisplayBackend>(
         .len();
     match key.code {
         KeyCode::Esc | KeyCode::Backspace => {
+            if let Some(mut rec) = state.record_session.take() {
+                let _ = rec.stop();
+            }
+            state.record_last_error = None;
             controller.exit_watch();
             state.hide_unchanged = false;
             state.status_message =
                 Some("Returned to application list (manual refresh).".to_owned());
+        }
+        KeyCode::Char('t') => {
+            if let Some(mut rec) = state.record_session.take() {
+                let elapsed = rec.stop();
+                state.status_message = Some(format!(
+                    "RECORD XID trace stopped in {} ms.",
+                    elapsed.as_millis()
+                ));
+            } else if let SessionMode::AppWatch { client_id, .. } = controller.mode() {
+                let target = controller.backend_target().clone();
+                start_or_report_record_trace(state, &target, *client_id);
+            }
+        }
+        KeyCode::Char('u') => {
+            state.record_unfreed_only = !state.record_unfreed_only;
+            state.status_message = Some(if state.record_unfreed_only {
+                "RECORD filter: UNFREED XIDs only.".to_owned()
+            } else {
+                "RECORD filter: showing all Create*/Free* events.".to_owned()
+            });
         }
         KeyCode::Char('p') | KeyCode::Char(' ') => {
             let is_active = matches!(
@@ -1664,8 +1712,28 @@ fn draw_app_watch<B: DisplayBackend>(
                 )
             })
             .unwrap_or_default();
+        let record_part = if let Some(ref rec) = state.record_session {
+            let snap = rec.snapshot();
+            let mode = if state.record_unfreed_only {
+                "unfreed"
+            } else {
+                "all"
+            };
+            format!(
+                " | RECORD({mode}): active={} ev={} pre={} ovf={} since={}",
+                snap.active_xids.len(),
+                snap.total_events,
+                snap.freed_pre_existing_count,
+                snap.overflow_dropped_count,
+                snap.tracked_since
+            )
+        } else if let Some(ref err) = state.record_last_error {
+            format!(" | RECORD: {err}")
+        } else {
+            String::new()
+        };
         let summary = format!(
-            "history: retained={}/{}, unchanged={}, purgeable={}, purged={}, dropped={}, mem~={}{xid_part}",
+            "history: retained={}/{}, unchanged={}, purgeable={}, purged={}, dropped={}, mem~={}{xid_part}{record_part}",
             history.len(),
             history.max_records(),
             stats.unchanged_total,
@@ -1688,13 +1756,13 @@ fn draw_app_watch<B: DisplayBackend>(
     let status_text = state
         .status_message
         .as_deref()
-        .unwrap_or("Newest record is always row 1. Press [c] to hide unchanged, [X] to purge, [w]/[e] to export .txt");
+        .unwrap_or("Newest record is always row 1. Press [t] for RECORD XID trace, [c] to hide unchanged, [X] to purge, [w]/[e] to export");
     let keys_hint = if compact {
-        "c:chg X:purge w:exp p:pause q:quit"
+        "t:trace c:chg X:purge w:exp p:pause q:quit"
     } else if state.glyphs.ascii {
-        "c:Changed  X:Purge  w/e:Export  p/Space:Pause  r:Poll  ^/v:History  d:Debug  Esc:Back  ?:Help  q:Quit"
+        "t:Trace  u:Unfreed  c:Changed  X:Purge  w/e:Export  p/Space:Pause  r:Poll  d:Debug  Esc:Back  ?:Help  q:Quit"
     } else {
-        "c:Changed  X:Purge  w/e:Export  p/Space:Pause  r:Poll  ↑/↓:History  d:Debug  Esc:Back  ?:Help  q:Quit"
+        "t:Trace  u:Unfreed  c:Changed  X:Purge  w/e:Export  p/Space:Pause  r:Poll  ↑/↓:History  d:Debug  Esc:Back  ?:Help  q:Quit"
     };
     let footer = vec![
         Line::from(Span::styled(
@@ -1707,6 +1775,24 @@ fn draw_app_watch<B: DisplayBackend>(
         )),
     ];
     frame.render_widget(Paragraph::new(footer), chunks[5]);
+}
+
+fn start_or_report_record_trace(state: &mut TuiState, target: &ConnectionTarget, client_id: u32) {
+    match RecordSession::start(target, client_id) {
+        Ok(session) => {
+            state.record_last_error = None;
+            state.record_session = Some(session);
+            state.status_message = Some(format!(
+                "RECORD XID trace started for {} (press [t] to stop, [u] to filter unfreed).",
+                format_client_id(client_id)
+            ));
+        }
+        Err(err) => {
+            let msg = format!("RECORD unavailable: {err}");
+            state.record_last_error = Some(msg.clone());
+            state.status_message = Some(msg);
+        }
+    }
 }
 
 fn draw_debug_panel_with_summary(
@@ -2160,6 +2246,7 @@ mod tests {
             initial_conflict: None,
             xauthority: None,
             initial_status: None,
+            trace_xid: false,
         };
 
         for (w, h) in [(80, 24), (120, 40), (40, 12)] {
@@ -2205,6 +2292,7 @@ mod tests {
             initial_conflict: None,
             xauthority: None,
             initial_status: None,
+            trace_xid: false,
         };
         let mut state = TuiState::new(&opts);
         let backend = TestBackend::new(120, 40);
@@ -2240,6 +2328,7 @@ mod tests {
             initial_conflict: Some(("leaky".to_owned(), vec![0x0200_0000])),
             xauthority: None,
             initial_status: None,
+            trace_xid: false,
         };
         let mut state = TuiState::new(&opts);
         let log_buffer = DebugLogBuffer::new(16);
@@ -2276,6 +2365,7 @@ mod tests {
             initial_conflict: None,
             xauthority: None,
             initial_status: None,
+            trace_xid: false,
         });
 
         // Toggle changed-only filter ON and OFF with 'c'.

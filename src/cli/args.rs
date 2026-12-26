@@ -218,6 +218,10 @@ pub struct Cli {
     #[arg(short = 'd', long = "debug", global = true)]
     pub debug: bool,
 
+    /// Opt-in X11 RECORD XID lifecycle tracing (Create*/Free* per XID) for the selected app.
+    #[arg(long = "trace-xid", alias = "trace-requests")]
+    pub trace_xid: bool,
+
     /// Show only clients with leak or orphan indicators (always excludes [self]).
     #[arg(long = "leaks-only", alias = "only-leaking")]
     pub leaks_only: bool,

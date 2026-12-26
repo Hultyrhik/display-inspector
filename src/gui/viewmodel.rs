@@ -68,12 +68,13 @@ pub enum TopTab {
     SystemDisplay,
 }
 
-/// Sub-tabs inside `AppWatch` (provides the clean extension hook for Task 029).
+/// Sub-tabs inside `AppWatch` (provides clean extension hooks for visual and RECORD views).
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
 pub enum AppWatchSubTab {
     #[default]
     Overview,
     VisualElements,
+    RecordLifecycle,
 }
 
 /// Status filter chips for the interactive Data Sources provenance table in Tab 2.
@@ -530,6 +531,10 @@ pub struct GuiViewModel {
     pub baseline_changed_only: bool,
     pub export_format: display_inspector_core::ExportFormat,
     pub anonymize_export: bool,
+    pub record_session:
+        std::sync::Arc<std::sync::Mutex<Option<display_inspector_core::RecordSession>>>,
+    pub record_last_error: Option<String>,
+    pub record_sort_age_desc: bool,
 }
 
 impl GuiViewModel {
@@ -579,6 +584,18 @@ impl GuiViewModel {
             baseline_changed_only: false,
             export_format: display_inspector_core::ExportFormat::Txt,
             anonymize_export: false,
+            record_session: std::sync::Arc::new(std::sync::Mutex::new(None)),
+            record_last_error: None,
+            record_sort_age_desc: true,
+        }
+    }
+
+    /// Stops any active X11 `RECORD` trace session cleanly.
+    pub fn stop_record_trace(&mut self) {
+        if let Ok(mut guard) = self.record_session.lock() {
+            if let Some(mut rec) = guard.take() {
+                let _ = rec.stop();
+            }
         }
     }
 
