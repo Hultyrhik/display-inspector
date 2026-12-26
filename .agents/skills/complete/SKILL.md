@@ -26,7 +26,7 @@ If a task is specified (e.g., `/complete 006`), execute that task.
 2. **Pick Next Priority Task (when no state exists):**
    - Read `docs/plan/README.md` under `Предстоящие задачи (Coming Tasks)`.
    - Select the single highest-priority uncompleted (`Not finished`) task: `Наивысший` > `Критический` > `Высокий` > `Средний`, breaking ties by lowest task number (`№`) **whose listed `Зависимости` (dependencies) are all `Finished`**.
-   - Read the corresponding task specification in `docs/plan/items/item-*.md` (and `docs/architecture/` once Task `002` is finished, so every implementation follows the project ADRs).
+   - Read the corresponding task specification in `docs/plan/items/item-*.md` (and `docs/architecture/` once Task `002` is finished, so every implementation follows the project ADRs (Architecture Decision Record — запись об архитектурном решении)).
 3. **Initialize State File:**
    - Before making any edits or running builds/tests, create `.agents/tmp/complete-state.md` using the template below.
 
