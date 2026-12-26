@@ -1,7 +1,7 @@
 # Задача 002: [Архитектура / Исследование] Оконные серверы, библиотеки, совместимость ОС, ADR и превентивный разбор рисков
 
 - **Приоритет:** Критический
-- **Статус:** Not finished
+- **Статус:** Finished
 - **Зависимости:** `001`
 - **Блокирует:** начало написания кода в `003`–`010`
 
@@ -58,11 +58,21 @@
    - матрица работы через SSH, при 0/1/2+ дисплеях, выключенных мониторах, в VM, RDP (`xrdp`) и VNC (`Xvnc`).
 
 ## Критерии приёмки
-- [ ] В `docs/architecture/` созданы все 5 документов с Mermaid-диаграммами, таблицами совместимости и пронумерованными ADR.
-- [ ] Однозначно зафиксирован стек крейтов, стратегия `dlopen` + software fallback для единого бинарника, формат версионирования `0.1+` и упаковка `.deb` (`glibc <= 2.28`, сжатие `xz`).
-- [ ] Для каждого выявленного риска (включая `zstd` в `.deb`, PID-reuse, `_NET_WM_PID` в контейнерах, `rfind(')')` в `/proc/pid/stat`, 29-битный `MaxClients`, блокирующий `RECORD`, таймауты сокета и кириллицу в GUI) описана точная мера защиты.
-- [ ] Все относительные ссылки между документами валидны.
+- [x] В `docs/architecture/` созданы все 5 документов с Mermaid-диаграммами, таблицами совместимости и пронумерованными ADR.
+- [x] Однозначно зафиксирован стек крейтов, стратегия `dlopen` + software fallback для единого бинарника, формат версионирования `0.1+` и упаковка `.deb` (`glibc <= 2.28`, сжатие `xz`).
+- [x] Для каждого выявленного риска (включая `zstd` в `.deb`, PID-reuse, `_NET_WM_PID` в контейнерах, `rfind(')')` в `/proc/pid/stat`, 29-битный `MaxClients`, блокирующий `RECORD`, таймауты сокета и кириллицу в GUI) описана точная мера защиты.
+- [x] Все относительные ссылки между документами валидны.
 
 ## Проверка
 - Проверить наличие и связность всех файлов `docs/architecture/*.md` и корректность всех ссылок.
 - Сверить совместимость выбранных подходов со всеми задачами `003`–`022`.
+
+## Результаты и верификация
+- Созданы документы:
+  - [`docs/architecture/README.md`](../../architecture/README.md) — диаграмма слоёв (`core` / `cli` / `gui`), границы feature-флагов и реестр решений `ADR-001`…`ADR-008`.
+  - [`docs/architecture/os-matrix.md`](../../architecture/os-matrix.md) — сравнительная матрица Astra Linux 1.7/1.8, Ubuntu 24.04/26.04 (включая GNOME 50 Wayland-only и `XWayland on-demand`), пути `XAUTHORITY`, PARSEC/ЗПС/AppArmor/Snap/Flatpak и переносимость на `amd64`/`arm64`/`e2k`.
+  - [`docs/architecture/window-servers-and-protocols.md`](../../architecture/window-servers-and-protocols.md) — `XRes` v1.0/v1.2, `LocalClientPID` vs `_NET_WM_PID`, 29-битный `MaxClients`, защита от PID-reuse и `rfind(')')`, 4 post-exit сценария утечек, rolling-floor детектор, двухсоединительный `RECORD`, `XWayland on-demand` и Wayland/`fdinfo`/`DMA-BUF`.
+  - [`docs/architecture/libraries-and-alternatives.md`](../../architecture/libraries-and-alternatives.md) — сравнение альтернатив, MIT-совместимый стек (`x11rb`, `clap`, `ratatui`, `crossterm`, `eframe`/`egui` + `glow`), `dlopen`-загрузка GUI с `llvmpipe`/software fallback и стратегия кириллицы/HiDPI.
+  - [`docs/architecture/risks-and-packaging.md`](../../architecture/risks-and-packaging.md) — сборка `glibc <= 2.28`, `.deb` с `dpkg-deb --root-owner-group -Zxz`, реестр рисков, бюджет памяти `HistoryBuffer` (`< 5 МиБ` на 10 000 записей) и матрица SSH/0-1-2+ дисплеев/VM/RDP/VNC.
+- Автоматическая проверка всех 5 файлов: все относительные ссылки валидны, trailing whitespace отсутствует, каждый файл оканчивается одним переносом строки, блоки кода сбалансированы.
+- Подтверждена согласованность решений с требованиями задач `003`–`022`.
