@@ -10,6 +10,8 @@ pub mod render_once;
 pub mod terminal;
 pub mod tui;
 
+#[cfg(feature = "gui")]
+use std::io::IsTerminal;
 use std::io::Write;
 use std::path::Path;
 use std::process::ExitCode;
@@ -110,10 +112,21 @@ pub fn run(args: &[String], lang: Language) -> ExitCode {
         return run_test_app_subcommand(sub, cli.display.clone(), cli.debug, lang);
     }
 
-    if cli.gui {
+    #[cfg(feature = "gui")]
+    let auto_launch_gui = args.is_empty()
+        && std::env::var_os("DISPLAY_INSPECTOR_NO_AUTO_GUI").is_none()
+        && crate::gui::should_auto_launch_from_env(
+            false,
+            std::io::stdin().is_terminal(),
+            std::io::stdout().is_terminal(),
+        );
+    #[cfg(not(feature = "gui"))]
+    let auto_launch_gui = false;
+
+    if cli.gui || auto_launch_gui {
         #[cfg(feature = "gui")]
         {
-            return crate::gui::run(lang, &log_buffer);
+            return crate::gui::run(lang, &log_buffer, cli.display.clone(), cli.debug);
         }
         #[cfg(not(feature = "gui"))]
         {

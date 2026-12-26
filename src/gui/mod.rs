@@ -1,12 +1,364 @@
-//! Minimal GUI shell gated by the default `gui` feature (full `eframe`/`egui` arrives in task 007).
+//! Unified single-binary GUI frontend (`eframe`/`egui` + `glow`, `dlopen`-only, Cyrillic-safe).
+//!
+//! Architectural guarantees (ADR-001, ADR-003, ADR-004):
+//! - Zero hard `DT_NEEDED` dependencies on `libX11`, `libwayland-client`, `libGL`, `libEGL`, or `libgtk`.
+//! - Safe pre-flight probe returning a 3-block `ErrorReport` when launched headless without display.
+//! - Automatic software-rendering fallback (`HardwareAcceleration::Off` + `LIBGL_ALWAYS_SOFTWARE=1`)
+//!   for virtual machines, `xrdp`, `Xvnc`, and `Xvfb`.
+//! - Dedicated background polling thread keeping all X11/`/proc` I/O off the UI thread.
+//! - Embedded Cyrillic fallback font plus system font discovery (zero tofu boxes `□□□`).
+
+pub mod fonts;
+pub mod plot;
+pub mod preflight;
+pub mod theme;
+pub mod viewmodel;
+pub mod views;
+pub mod worker;
 
 use std::process::ExitCode;
 
-use display_inspector_core::{t, DebugLogBuffer, Language, TextKey};
+use display_inspector_core::{app_version, DebugLogBuffer, Language, SessionMode};
+use egui::{CornerRadius, Frame, Key, Stroke};
 
-/// Starts the GUI frontend scaffold.
-pub fn run(lang: Language, _log_buffer: &DebugLogBuffer) -> ExitCode {
-    tracing::info!("GUI scaffold invoked");
-    println!("{}", t(lang, TextKey::GuiScaffoldReady));
-    ExitCode::SUCCESS
+use fonts::install_cyrillic_fonts;
+use plot::PlotCache;
+use preflight::{should_auto_launch_gui, GuiPreflightReport};
+use theme::{apply_theme, Palette, ThemeMode};
+use viewmodel::{GuiViewModel, TopTab};
+use views::{
+    draw_app_list_view, draw_app_watch_view, draw_debug_drawer, draw_system_display_view,
+    draw_top_tab_bar, ViewActions,
+};
+use worker::{GuiWorker, WorkerCommand, WorkerEvent};
+
+/// Re-exported smart non-TTY double-click heuristic for the CLI router.
+#[must_use]
+pub fn should_auto_launch_from_env(
+    has_args: bool,
+    stdin_is_tty: bool,
+    stdout_is_tty: bool,
+) -> bool {
+    let display = std::env::var("DISPLAY").ok();
+    let wayland = std::env::var("WAYLAND_DISPLAY").ok();
+    should_auto_launch_gui(
+        has_args,
+        stdin_is_tty,
+        stdout_is_tty,
+        display.as_deref(),
+        wayland.as_deref(),
+    )
+}
+
+/// Starts the GUI frontend with pre-flight checks and software rendering fallback.
+pub fn run(
+    lang: Language,
+    log_buffer: &DebugLogBuffer,
+    initial_display: Option<String>,
+    initial_debug: bool,
+) -> ExitCode {
+    let preflight = GuiPreflightReport::probe(initial_display.as_deref());
+    if let Err(report) = preflight.check_launchable(lang) {
+        eprint!("{}", report.format_human(lang, initial_debug));
+        return ExitCode::FAILURE;
+    }
+
+    if let Some(ref spec) = initial_display {
+        std::env::set_var("DISPLAY", spec);
+    }
+
+    let already_forced_sw = preflight.software_rendering_recommended;
+    if already_forced_sw {
+        if let Some(ref reason) = preflight.software_reason {
+            tracing::info!(reason = %reason, "enabling software GL fallback before GUI launch");
+        }
+        std::env::set_var("LIBGL_ALWAYS_SOFTWARE", "1");
+    }
+
+    // Use `HardwareAcceleration::Preferred` (maps to `hardware_accelerated: None` in glutin)
+    // so both hardware GPUs and Mesa `llvmpipe`/`swrast` under Xvfb/xrdp/Xvnc match cleanly.
+    let attempt = launch_eframe(
+        lang,
+        log_buffer.clone(),
+        initial_display.clone(),
+        initial_debug,
+    );
+    match attempt {
+        Ok(()) => ExitCode::SUCCESS,
+        Err(first_err) if !already_forced_sw => {
+            tracing::warn!(error = %first_err, "GL init failed; retrying with LIBGL_ALWAYS_SOFTWARE=1");
+            std::env::set_var("LIBGL_ALWAYS_SOFTWARE", "1");
+            match launch_eframe(lang, log_buffer.clone(), initial_display, initial_debug) {
+                Ok(()) => ExitCode::SUCCESS,
+                Err(second_err) => {
+                    let report = preflight.init_failure_report(lang, &second_err);
+                    eprint!("{}", report.format_human(lang, true));
+                    ExitCode::FAILURE
+                }
+            }
+        }
+        Err(err) => {
+            let report = preflight.init_failure_report(lang, &err);
+            eprint!("{}", report.format_human(lang, true));
+            ExitCode::FAILURE
+        }
+    }
+}
+
+fn launch_eframe(
+    lang: Language,
+    log_buffer: DebugLogBuffer,
+    initial_display: Option<String>,
+    initial_debug: bool,
+) -> Result<(), String> {
+    let options = eframe::NativeOptions {
+        viewport: egui::ViewportBuilder::default()
+            .with_title(format!("display-inspector v{}", app_version()))
+            .with_app_id("display-inspector")
+            .with_inner_size([1180.0, 760.0])
+            .with_min_inner_size([780.0, 480.0]),
+        hardware_acceleration: eframe::HardwareAcceleration::Preferred,
+        depth_buffer: 0,
+        stencil_buffer: 0,
+        multisampling: 0,
+        ..Default::default()
+    };
+
+    eframe::run_native(
+        "display-inspector",
+        options,
+        Box::new(move |cc| {
+            let font_summary = install_cyrillic_fonts(&cc.egui_ctx);
+            tracing::info!(
+                system_font = ?font_summary.system_font_path,
+                cyrillic_verified = font_summary.cyrillic_verified,
+                "GUI fonts initialized"
+            );
+            apply_theme(&cc.egui_ctx, ThemeMode::Dark);
+            Ok(Box::new(GuiApp::new(
+                cc.egui_ctx.clone(),
+                lang,
+                log_buffer,
+                initial_display,
+                initial_debug,
+            )))
+        }),
+    )
+    .map_err(|err| err.to_string())
+}
+
+struct GuiApp {
+    vm: GuiViewModel,
+    worker: GuiWorker,
+    log_buffer: DebugLogBuffer,
+    plot_cache: PlotCache,
+    last_theme: ThemeMode,
+    last_zoom: f32,
+}
+
+impl GuiApp {
+    fn new(
+        ctx: egui::Context,
+        lang: Language,
+        log_buffer: DebugLogBuffer,
+        initial_display: Option<String>,
+        initial_debug: bool,
+    ) -> Self {
+        let vm = GuiViewModel::new(lang, initial_debug);
+        let last_theme = vm.theme;
+        let last_zoom = vm.zoom_factor;
+        let worker = GuiWorker::spawn(initial_display, lang, ctx);
+
+        Self {
+            vm,
+            worker,
+            log_buffer,
+            plot_cache: PlotCache::default(),
+            last_theme,
+            last_zoom,
+        }
+    }
+
+    fn drain_worker_events(&mut self) {
+        for event in self.worker.drain_events() {
+            match event {
+                WorkerEvent::Status { busy } => {
+                    self.vm.worker_busy = busy;
+                }
+                WorkerEvent::ListRefreshed { generation } => {
+                    self.vm.last_history_generation = generation;
+                    self.vm.last_error = None;
+                }
+                WorkerEvent::WatchUpdated {
+                    generation,
+                    entered,
+                } => {
+                    self.vm.last_history_generation = generation;
+                    if entered {
+                        if let Ok(guard) = self.worker.shared().lock() {
+                            self.vm.enable_default_resource_series(&guard.history);
+                        }
+                    }
+                }
+                WorkerEvent::ExportFinished { result } => match result {
+                    Ok(report) => {
+                        let msg = format!(
+                            "Saved {} record(s) to {}",
+                            report.records_written,
+                            report.path.display()
+                        );
+                        self.vm.set_toast(msg, Some(report.path), false);
+                    }
+                    Err(err) => {
+                        let msg = err.format_human(self.vm.lang, false);
+                        self.vm.set_toast(msg, None, true);
+                    }
+                },
+                WorkerEvent::SystemProfileUpdated { profile } => {
+                    self.vm.system_profile = Some(*profile);
+                }
+                WorkerEvent::Error { report } => {
+                    self.vm.last_error = Some(report);
+                }
+            }
+        }
+    }
+
+    fn handle_shortcuts(&mut self, ctx: &egui::Context, actions: &mut ViewActions) {
+        ctx.input(|i| {
+            let mod_ctrl = i.modifiers.ctrl || i.modifiers.command;
+            let mod_alt = i.modifiers.alt;
+
+            if (mod_ctrl || mod_alt) && i.key_pressed(Key::Num1) {
+                self.vm.switch_tab(TopTab::Applications);
+            }
+            if (mod_ctrl || mod_alt) && i.key_pressed(Key::Num2) {
+                self.vm.switch_tab(TopTab::SystemDisplay);
+                if self.vm.system_profile.is_none() && !self.vm.worker_busy {
+                    actions.commands.push(WorkerCommand::RefreshSystemProfile);
+                }
+            }
+            if i.key_pressed(Key::F5) || (mod_ctrl && i.key_pressed(Key::R)) {
+                match self.vm.active_tab {
+                    TopTab::Applications => actions.commands.push(WorkerCommand::RefreshList),
+                    TopTab::SystemDisplay => {
+                        actions.commands.push(WorkerCommand::RefreshSystemProfile);
+                    }
+                }
+            }
+            if mod_ctrl && i.key_pressed(Key::S) {
+                actions
+                    .commands
+                    .push(WorkerCommand::ExportHistoryTxt { path: None });
+            }
+            if mod_ctrl && (i.key_pressed(Key::Plus) || i.key_pressed(Key::Equals)) {
+                self.vm.zoom_step(1.0);
+            }
+            if mod_ctrl && i.key_pressed(Key::Minus) {
+                self.vm.zoom_step(-1.0);
+            }
+            if mod_ctrl && i.key_pressed(Key::Num0) {
+                self.vm.zoom_reset();
+            }
+        });
+    }
+}
+
+impl eframe::App for GuiApp {
+    fn update(&mut self, ctx: &egui::Context, _frame: &mut eframe::Frame) {
+        self.drain_worker_events();
+        self.vm.prune_expired_toast();
+
+        let mut actions = ViewActions::default();
+        self.handle_shortcuts(ctx, &mut actions);
+
+        if self.vm.theme != self.last_theme {
+            apply_theme(ctx, self.vm.theme);
+            self.last_theme = self.vm.theme;
+        }
+        if (self.vm.zoom_factor - self.last_zoom).abs() > f32::EPSILON {
+            ctx.set_zoom_factor(self.vm.zoom_factor);
+            self.last_zoom = self.vm.zoom_factor;
+        }
+
+        let pal = Palette::for_theme(self.vm.theme);
+
+        // Top persistent tab bar.
+        egui::TopBottomPanel::top("top_tab_bar")
+            .exact_height(38.0)
+            .show(ctx, |ui| {
+                ui.add_space(5.0);
+                if let Ok(guard) = self.worker.shared().lock() {
+                    draw_top_tab_bar(ui, &mut self.vm, &guard, pal, &mut actions);
+                }
+            });
+
+        // Optional toast bar for export confirmations / errors.
+        if let Some(toast) = self.vm.toast.clone() {
+            egui::TopBottomPanel::bottom("toast_bar").show(ctx, |ui| {
+                let border = if toast.is_error { pal.orphaned } else { pal.ok };
+                Frame::new()
+                    .fill(pal.bg_card)
+                    .stroke(Stroke::new(1.0_f32, border))
+                    .corner_radius(CornerRadius::same(4))
+                    .inner_margin(egui::Margin::symmetric(10, 6))
+                    .show(ui, |ui| {
+                        ui.horizontal_wrapped(|ui| {
+                            ui.colored_label(border, &toast.message);
+                            if let Some(ref p) = toast.path {
+                                if ui.small_button("Copy Path").clicked() {
+                                    actions.copy_text = Some(p.display().to_string());
+                                }
+                            }
+                            if ui.small_button("×").clicked() {
+                                self.vm.toast = None;
+                            }
+                        });
+                    });
+            });
+        }
+
+        // Optional live DebugLogBuffer drawer docked at bottom.
+        if self.vm.show_debug_drawer {
+            egui::TopBottomPanel::bottom("debug_log_drawer").show(ctx, |ui| {
+                draw_debug_drawer(ui, &self.log_buffer, self.vm.lang, pal);
+            });
+        }
+
+        // Main central content area.
+        egui::CentralPanel::default().show(ctx, |ui| match self.vm.active_tab {
+            TopTab::Applications => {
+                if let Ok(guard) = self.worker.shared().lock() {
+                    match guard.mode {
+                        SessionMode::AppList => {
+                            draw_app_list_view(ui, &mut self.vm, &guard, pal, &mut actions);
+                        }
+                        SessionMode::AppWatch { .. } => {
+                            draw_app_watch_view(
+                                ui,
+                                &mut self.vm,
+                                &guard,
+                                &self.log_buffer,
+                                pal,
+                                &mut self.plot_cache,
+                                &mut actions,
+                            );
+                        }
+                    }
+                }
+            }
+            TopTab::SystemDisplay => {
+                draw_system_display_view(ui, &mut self.vm, pal, &mut actions);
+            }
+        });
+
+        if let Some(text) = actions.copy_text {
+            ctx.copy_text(text);
+            self.vm.set_toast("Copied to clipboard", None, false);
+        }
+
+        for cmd in actions.commands {
+            let _ = self.worker.send(cmd);
+        }
+    }
 }

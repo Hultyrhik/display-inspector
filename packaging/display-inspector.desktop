@@ -1,0 +1,17 @@
+[Desktop Entry]
+Type=Application
+Version=1.0
+Name=Display Inspector
+Name[ru]=Инспектор дисплея
+GenericName=Display Server Resource Inspector
+GenericName[ru]=Инспектор ресурсов оконного сервера
+Comment=Inspect X11/XWayland clients, monitor server objects, and detect resource leaks
+Comment[ru]=Инспекция клиентов X11/XWayland, мониторинг объектов сервера и поиск утечек ресурсов
+Exec=display-inspector --gui
+TryExec=display-inspector
+Icon=display-inspector
+Terminal=false
+Categories=System;Monitor;Utility;
+Keywords=x11;xorg;xwayland;wayland;leak;cursor;pixmap;xres;monitor;debug;утечка;монитор;
+StartupNotify=true
+StartupWMClass=display-inspector

@@ -1,7 +1,7 @@
 # Задача 007: [GUI / Единый бинарник] Автономный GUI (`dlopen` + software fallback, кириллица с 1-го дня, виртуализация 10 000 строк и графики)
 
 - **Приоритет:** Критический
-- **Статус:** Not finished
+- **Статус:** Finished
 - **Зависимости:** `004`, `005`, `006`, `024`
 
 ## Цель
@@ -64,8 +64,22 @@
 - Создать валидный `packaging/display-inspector.desktop` (`Exec=display-inspector --gui`, категории `System;Monitor;Utility;`, локализованные поля `Name`/`Comment` EN + RU, `StartupWMClass=display-inspector`), векторную иконку `packaging/display-inspector.svg` и файл метаданных `packaging/io.github.display_inspector.metainfo.xml` (стандарт AppStream / Debian).
 
 ## Тестирование и критерии приёмки
-- [ ] Единый бинарник собирается в `--release`; проверка `readelf -d target/release/display-inspector` подтверждает отсутствие жёстких `DT_NEEDED` на `libgtk`, `libX11`, `libwayland-client`, `libGL` (все GUI-библиотеки грузятся через `dlopen`!).
-- [ ] Юнит-тесты ViewModel GUI и алгоритма даунсэмплинга графика на 10 000 точках (сохранение минимумов/максимумов, порядок истории «новейшая сверху», фильтрация, инспекция исторического снимка).
-- [ ] Проверка загрузки кириллического шрифта (тест наличия глифов `А–Я`, `а–я`, `Ё`, `ё` в сконфигурированном `FontDefinitions`) и валидности `.desktop` / `.svg`.
-- [ ] Smoke-тест запуска `--gui` без дисплея (чистый код выхода и `ErrorReport` без паники/segfault) и под `Xvfb` с software-рендером (при наличии `Xvfb` + `Mesa llvmpipe`).
-- [ ] Все проверки `./scripts/check.sh` проходят без предупреждений.
+- [x] Единый бинарник собирается в `--release`; проверка `readelf -d target/release/display-inspector` подтверждает отсутствие жёстких `DT_NEEDED` на `libgtk`, `libX11`, `libwayland-client`, `libGL` (все GUI-библиотеки грузятся через `dlopen`!).
+- [x] Юнит-тесты ViewModel GUI и алгоритма даунсэмплинга графика на 10 000 точках (сохранение минимумов/максимумов, порядок истории «новейшая сверху», фильтрация, инспекция исторического снимка).
+- [x] Проверка загрузки кириллического шрифта (тест наличия глифов `А–Я`, `а–я`, `Ё`, `ё` в сконфигурированном `FontDefinitions`) и валидности `.desktop` / `.svg`.
+- [x] Smoke-тест запуска `--gui` без дисплея (чистый код выхода и `ErrorReport` без паники/segfault) и под `Xvfb` с software-рендером (при наличии `Xvfb` + `Mesa llvmpipe`).
+- [x] Все проверки `./scripts/check.sh` проходят без предупреждений.
+
+## Итоги реализации и верификация
+- **Реализованные модули (`src/gui/`):**
+  - `preflight.rs` — безопасная pre-flight проверка окружения (без `unsafe`), 3-блочный `ErrorReport` для headless-запуска, автоопределение необходимости software GL (`LIBGL_ALWAYS_SOFTWARE=1`) и эвристика двойного клика (`should_auto_launch_gui`).
+  - `fonts.rs` — поиск системного кириллического шрифта (`Astra Sans`, `PT Sans`, `DejaVu Sans`, `Liberation Sans`, `Ubuntu`, `Noto Sans`, `FreeSans`), встроенный fallback-шрифт `assets/fonts/DejaVuSansMono.ttf` (лицензия Bitstream Vera / Public Domain в `assets/fonts/LICENSE-DejaVu.txt`), `cmap`-верификация глифов `А–Я`/`а–я`/`Ё`/`ё` и символов `←→↑↓Δ—•№§✓×±`, HiDPI/масштабирование `0.75..=2.50`.
+  - `theme.rs` — темы Dark / Light и контрастная палитра для статусов утечек.
+  - `worker.rs` — фоновый поток опроса (`di-gui-worker`) с ограниченными каналами и `Arc<Mutex<SharedGuiState>>` поверх `SessionController` (строго ручной `AppList` и 1 с монотонный `AppWatch`).
+  - `viewmodel.rs` — pure-Rust ViewModel, сортировка/фильтрация, фиксация исторической строки (`Return to Live`), O(N) min/max даунсэмплинг на 10 000 точках с сохранением пиков.
+  - `plot.rs` — интерактивный мульти-серийный график на `egui::Painter` с кэшированием, тултипом (`YYYY-MM-DD HH:MM:SS`) и кликом по точке.
+  - `views.rs` и `mod.rs` — верхние вкладки (`Приложения` [default] + `Система и дисплей`), `AppList`, `AppWatch` (KPI, баннер `ORPHANED POST-EXIT LEAK`, разбивка ресурсов с чекбоксами серий, график, виртуализированная история 10 000 строк, `Process & Debug Drawer`, хук под-вкладки `Визуальный обзор` для `029`), тосты экспорта `.txt` и горячие клавиши (`F5`/`Ctrl+R`, `Ctrl+1`/`Ctrl+2`, `Ctrl+S`, `Ctrl++`/`Ctrl+-`/`Ctrl+0`).
+- **Интеграция с рабочими столами (`packaging/`):** `display-inspector.desktop`, `display-inspector.svg`, `io.github.display_inspector.metainfo.xml`.
+- **Ключевое исправление совместимости `Xvfb`/software GL:** `eframe::HardwareAcceleration::Off` транслируется в `glutin` как `hardware_accelerated: Some(false)` и отклоняет конфиги Mesa/Xvfb без `EGL_SLOW_CONFIG`. Использование `HardwareAcceleration::Preferred` (`None`) совместно с `LIBGL_ALWAYS_SOFTWARE=1` обеспечивает стабильный запуск и на GPU, и на `Xvfb`/`xrdp`/`Xvnc` (проверено под `Xvfb :198`, exit `124` от `timeout 2s` без ошибок).
+- **Проверка `readelf -d target/release/display-inspector`:** только `libgcc_s.so.1`, `libm.so.6`, `libc.so.6`, `ld-linux-x86-64.so.2` (нулевые жёсткие GUI-зависимости в ELF).
+- **Тесты и проверки:** `105` unit/integration тестов прошли (`33` bin + `68` core + `2` fixtures_e2e + `1` visual_capture_e2e + `1` xvfb_integration), `./scripts/check.sh` 8/8 PASS, `desktop-file-validate`, `appstreamcli validate --no-net`, `xmllint --noout` — PASS.

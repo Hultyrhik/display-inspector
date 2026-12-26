@@ -1,0 +1,53 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<component type="desktop-application">
+  <id>io.github.display_inspector</id>
+  <metadata_license>MIT</metadata_license>
+  <project_license>MIT</project_license>
+  <name>Display Inspector</name>
+  <name xml:lang="ru">Инспектор дисплея</name>
+  <developer id="io.github.display_inspector">
+    <name>display-inspector contributors</name>
+  </developer>
+  <summary>Inspect Linux display server clients and detect resource leaks</summary>
+  <summary xml:lang="ru">Инспекция клиентов оконных серверов Linux и поиск утечек ресурсов</summary>
+  <description>
+    <p>
+      Display Inspector is a unified CLI, TUI, and GUI tool for inspecting Xorg/X11 and
+      XWayland clients, monitoring per-type server objects (Cursor, Pixmap, Window, GC, Font,
+      Colormap, Picture, GlyphSet, ShmSeg), tracking 1-second history up to 10,000 records,
+      and detecting both live and post-exit resource leaks.
+    </p>
+    <p xml:lang="ru">
+      display-inspector — единая CLI/TUI/GUI утилита для инспекции клиентов Xorg/X11 и
+      XWayland, мониторинга серверных объектов (Cursor, Pixmap, Window, GC, Font,
+      Colormap, Picture, GlyphSet, ShmSeg), ведения 1-секундной истории до 10 000 записей
+      и обнаружения живых и постоперационных утечек ресурсов.
+    </p>
+  </description>
+  <launchable type="desktop-id">display-inspector.desktop</launchable>
+  <url type="homepage">https://github.com/hulty/display-inspector</url>
+  <categories>
+    <category>System</category>
+    <category>Monitor</category>
+    <category>Utility</category>
+  </categories>
+  <keywords>
+    <keyword>X11</keyword>
+    <keyword>Xorg</keyword>
+    <keyword>XWayland</keyword>
+    <keyword>Wayland</keyword>
+    <keyword>leak-detector</keyword>
+    <keyword>diagnostics</keyword>
+  </keywords>
+  <provides>
+    <binary>display-inspector</binary>
+  </provides>
+  <content_rating type="oars-1.1"/>
+  <releases>
+    <release version="0.1.0" date="2026-12-26">
+      <description>
+        <p>Initial release with core X11 collector, leak detector, CLI/TUI, and unified GUI.</p>
+      </description>
+    </release>
+  </releases>
+</component>
