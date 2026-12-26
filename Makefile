@@ -1,4 +1,4 @@
-.PHONY: check fmt lint test build build-dev smoke local-matrix virtual-lab virtual-lab-dry virtual-lab-x11 virtual-lab-wayland run-latest deb install-hooks install-dependencies check-dependencies install-debug-alternatives check-debug-alternatives install-debug-alternatives-dry compare-alternatives compare-alternatives-live
+.PHONY: check fmt lint test build build-dev smoke local-matrix virtual-lab virtual-lab-dry virtual-lab-x11 virtual-lab-wayland run-latest deb src-archive verify-abi next-version install-hooks install-dependencies check-dependencies install-debug-alternatives check-debug-alternatives install-debug-alternatives-dry compare-alternatives compare-alternatives-live
 
 SUDO := $(shell if [ "$$(id -u)" -ne 0 ]; then echo sudo; fi)
 CARGO := $(shell if command -v cargo >/dev/null 2>&1; then echo cargo; elif [ -x "$$HOME/.cargo/bin/cargo" ]; then echo "$$HOME/.cargo/bin/cargo"; else echo cargo; fi)
@@ -74,9 +74,21 @@ virtual-lab-wayland:
 run-latest:
 	./bin/display-inspector
 
+next-version:
+	@./scripts/next-version.sh
+
 deb:
-	@echo "Note: .deb packaging (glibc <= 2.28, dpkg-deb --root-owner-group -Zxz) will be implemented in task 008."
-	@exit 1
+	./scripts/build-deb.sh $(ARGS)
+
+src-archive:
+	@VER="$${DISPLAY_INSPECTOR_VERSION:-$$(./scripts/next-version.sh)}"; \
+	mkdir -p dist; \
+	git archive --format=tar.gz --prefix="display-inspector-$${VER}/" -o "dist/display-inspector-$${VER}-src.tar.gz" HEAD; \
+	(cd dist && sha256sum display-inspector_*.deb "display-inspector-$${VER}-src.tar.gz" 2>/dev/null > SHA256SUMS || sha256sum "display-inspector-$${VER}-src.tar.gz" > SHA256SUMS); \
+	echo "Built: dist/display-inspector-$${VER}-src.tar.gz (and updated dist/SHA256SUMS)"
+
+verify-abi:
+	./scripts/verify-binary-abi.sh --binary ./bin/display-inspector --warn-glibc $(ARGS)
 
 install-hooks:
 	@chmod +x .githooks/pre-commit scripts/*.sh

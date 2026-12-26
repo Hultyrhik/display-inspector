@@ -1,0 +1,245 @@
+name: Release
+
+on:
+  push:
+    branches: [main]
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: release-main
+  cancel-in-progress: false
+
+env:
+  CARGO_TERM_COLOR: always
+
+jobs:
+  prepare:
+    name: Determine Release Version
+    runs-on: ubuntu-24.04
+    outputs:
+      should_release: ${{ steps.meta.outputs.should_release }}
+      version: ${{ steps.meta.outputs.version }}
+      tag: ${{ steps.meta.outputs.tag }}
+    steps:
+      - name: Checkout repository with tags
+        uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+
+      - name: Check [skip release] marker and compute version
+        id: meta
+        run: |
+          COMMIT_MSG="$(git log -1 --pretty=%B)"
+          if [[ "${GITHUB_EVENT_NAME}" == "push" && "$COMMIT_MSG" == *"[skip release]"* ]]; then
+            echo "should_release=false" >> "$GITHUB_OUTPUT"
+            echo "Skipping release due to [skip release] in commit message."
+            exit 0
+          fi
+          ./scripts/next-version.sh --self-test
+          VERSION="$(./scripts/next-version.sh)"
+          echo "should_release=true" >> "$GITHUB_OUTPUT"
+          echo "version=${VERSION}" >> "$GITHUB_OUTPUT"
+          echo "tag=v${VERSION}" >> "$GITHUB_OUTPUT"
+          echo "Planned release: v${VERSION}"
+
+  check-and-e2e:
+    name: Quality & E2E Leak Gate
+    needs: prepare
+    if: needs.prepare.outputs.should_release == 'true'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 25
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Install system dependencies
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends \
+            build-essential pkg-config binutils xz-utils python3 \
+            shellcheck xvfb xauth \
+            libgl1 libegl1 libx11-6 libwayland-client0 libxkbcommon0 \
+            fonts-dejavu-core desktop-file-utils appstream
+
+      - name: Install Rust toolchain
+        uses: dtolnay/rust-toolchain@stable
+        with:
+          components: rustfmt, clippy
+
+      - name: Cache Cargo registry and target
+        uses: Swatinem/rust-cache@v2
+
+      - name: Run repository quality checks
+        run: ./scripts/check.sh --quality-only
+
+      - name: Run Xvfb E2E leak detection tests
+        run: |
+          xvfb-run -a -s "-screen 0 1280x800x24" \
+            cargo test --test e2e_xvfb_leaks --all-features -- --nocapture
+
+  build-artifacts:
+    name: Build Release Artifacts (v${{ needs.prepare.outputs.version }})
+    needs: [prepare, check-and-e2e]
+    runs-on: ubuntu-24.04
+    timeout-minutes: 30
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+
+      - name: Install packaging and cross-build dependencies
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends \
+            build-essential pkg-config dpkg-dev binutils xz-utils gzip \
+            lintian python3 curl ca-certificates
+
+      - name: Install Rust toolchain
+        uses: dtolnay/rust-toolchain@stable
+        with:
+          targets: x86_64-unknown-linux-gnu
+
+      - name: Install Zig
+        uses: goto-bus-stop/setup-zig@v2
+        with:
+          version: 0.13.0
+
+      - name: Install cargo-zigbuild
+        uses: taiki-e/install-action@v2
+        with:
+          tool: cargo-zigbuild
+
+      - name: Cache Cargo registry and target
+        uses: Swatinem/rust-cache@v2
+
+      - name: Build .deb (glibc <= 2.28, -Zxz), src.tar.gz, and SHA256SUMS
+        env:
+          DISPLAY_INSPECTOR_VERSION: ${{ needs.prepare.outputs.version }}
+        run: |
+          ./scripts/build-deb.sh \
+            --version "${DISPLAY_INSPECTOR_VERSION}" \
+            --arch amd64 \
+            --zigbuild \
+            --lintian
+
+          ./scripts/verify-binary-abi.sh --deb "dist/display-inspector_${DISPLAY_INSPECTOR_VERSION}_amd64.deb" --max-glibc 2.28
+
+          git archive \
+            --format=tar.gz \
+            --prefix="display-inspector-${DISPLAY_INSPECTOR_VERSION}/" \
+            -o "dist/display-inspector-${DISPLAY_INSPECTOR_VERSION}-src.tar.gz" \
+            HEAD
+
+          (
+            cd dist
+            sha256sum \
+              "display-inspector_${DISPLAY_INSPECTOR_VERSION}_amd64.deb" \
+              "display-inspector-${DISPLAY_INSPECTOR_VERSION}-src.tar.gz" \
+              > SHA256SUMS
+            cat SHA256SUMS
+          )
+
+      - name: Upload release artifacts
+        uses: actions/upload-artifact@v4
+        with:
+          name: release-artifacts
+          path: |
+            dist/display-inspector_*.deb
+            dist/display-inspector-*-src.tar.gz
+            dist/SHA256SUMS
+          if-no-files-found: error
+          retention-days: 7
+
+  install-matrix:
+    name: Install Matrix (${{ matrix.os }})
+    needs: [prepare, build-artifacts]
+    runs-on: ubuntu-24.04
+    timeout-minutes: 15
+    strategy:
+      fail-fast: true
+      matrix:
+        os:
+          - debian:10
+          - debian:12
+          - ubuntu:24.04
+          - ubuntu:rolling
+    container:
+      image: ${{ matrix.os }}
+    steps:
+      - name: Download release artifacts
+        uses: actions/download-artifact@v4
+        with:
+          name: release-artifacts
+          path: dist
+
+      - name: Configure archive mirrors for EOL Debian 10 (Astra 1.7 ABI)
+        if: matrix.os == 'debian:10'
+        run: |
+          sed -i 's|deb.debian.org/debian|archive.debian.org/debian|g' /etc/apt/sources.list
+          sed -i 's|security.debian.org/debian-security|archive.debian.org/debian-security|g' /etc/apt/sources.list
+          sed -i '/buster-updates/d' /etc/apt/sources.list
+          echo 'Acquire::Check-Valid-Until "false";' > /etc/apt/apt.conf.d/99no-check-valid-until
+
+      - name: Verify checksums and install .deb
+        env:
+          VERSION: ${{ needs.prepare.outputs.version }}
+        run: |
+          (cd dist && sha256sum -c SHA256SUMS)
+          dpkg -i "dist/display-inspector_${VERSION}_amd64.deb"
+          INSTALLED_VER="$(display-inspector --version)"
+          echo "Installed version output: ${INSTALLED_VER}"
+          echo "${INSTALLED_VER}" | grep -qF "${VERSION}"
+          display-inspector --help >/dev/null
+          dpkg -s display-inspector | grep -E '^(Package|Version|Status|Architecture):'
+
+  publish-release:
+    name: Atomic Publish GitHub Release
+    needs: [prepare, build-artifacts, install-matrix]
+    runs-on: ubuntu-24.04
+    permissions:
+      contents: write
+    timeout-minutes: 10
+    steps:
+      - name: Download verified release artifacts
+        uses: actions/download-artifact@v4
+        with:
+          name: release-artifacts
+          path: dist
+
+      - name: Two-phase draft-to-publish release
+        env:
+          GH_TOKEN: ${{ github.token }}
+          VERSION: ${{ needs.prepare.outputs.version }}
+          TAG: ${{ needs.prepare.outputs.tag }}
+          SHA: ${{ github.sha }}
+        run: |
+          set -euo pipefail
+          (cd dist && sha256sum -c SHA256SUMS)
+
+          DEB_FILE="dist/display-inspector_${VERSION}_amd64.deb"
+          SRC_FILE="dist/display-inspector-${VERSION}-src.tar.gz"
+          SUMS_FILE="dist/SHA256SUMS"
+
+          # Phase 1: create draft release (invisible to users until verified).
+          gh release create "${TAG}" \
+            --draft \
+            --target "${SHA}" \
+            --title "display-inspector ${VERSION}" \
+            --generate-notes
+
+          # Phase 2: upload all artifacts and verify count before publishing.
+          gh release upload "${TAG}" "${DEB_FILE}" "${SRC_FILE}" "${SUMS_FILE}" --clobber
+          ASSET_COUNT="$(gh release view "${TAG}" --json assets --jq '.assets | length')"
+          echo "Uploaded assets count: ${ASSET_COUNT}"
+          if [[ "${ASSET_COUNT}" -ne 3 ]]; then
+            echo "ERROR: expected 3 uploaded assets, got ${ASSET_COUNT}; leaving release as draft" >&2
+            exit 1
+          fi
+
+          # Phase 3: atomically publish release and tag.
+          gh release edit "${TAG}" --draft=false --latest
+          echo "Published GitHub Release ${TAG}."

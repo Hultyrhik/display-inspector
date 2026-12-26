@@ -1,7 +1,7 @@
 # Задача 008: [CI/CD / Упаковка] GitHub Actions: автоверсия `0.1+`, универсальный `.deb` (`glibc <= 2.28`, `-Zxz`), матрица ОС и атомарный Release
 
 - **Приоритет:** Критический
-- **Статус:** Not finished
+- **Статус:** Finished
 - **Зависимости:** `003`, `006`, `007`, `010`, `032`
 
 ## Цель
@@ -49,8 +49,16 @@
 - Минимальные права токена (`permissions: contents: write` только на шаге публикации) и привязка версий GitHub Actions.
 
 ## Тестирование и критерии приёмки
-- [ ] Созданы и провалидированы `.github/workflows/ci.yml`, `.github/workflows/release.yml`, `scripts/next-version.sh`, `scripts/build-deb.sh`, `scripts/verify-binary-abi.sh`.
-- [ ] Автотесты `scripts/next-version.sh` подтверждают переходы: нет тегов → `0.1`, `v0.1` → `0.2`, `v0.9` → `0.10`, игнорирование посторонних тегов.
-- [ ] Локальные команды `make deb` и `make src-archive` собирают валидный `.deb` (со сжатием `xz`, man-страницей, completions, `.desktop`, `.svg`) и source-архив + `SHA256SUMS`.
-- [ ] Скрипт `scripts/verify-binary-abi.sh` проверяет `ar t` (только `.xz`), `DT_NEEDED` и максимальную версию `GLIBC`.
-- [ ] Все проверки `./scripts/check.sh` проходят без ошибок.
+- [x] Созданы и провалидированы `.github/workflows/ci.yml`, `.github/workflows/release.yml`, `scripts/next-version.sh`, `scripts/build-deb.sh`, `scripts/verify-binary-abi.sh`.
+- [x] Автотесты `scripts/next-version.sh` подтверждают переходы: нет тегов → `0.1`, `v0.1` → `0.2`, `v0.9` → `0.10`, игнорирование посторонних тегов.
+- [x] Локальные команды `make deb` и `make src-archive` собирают валидный `.deb` (со сжатием `xz`, man-страницей, completions, `.desktop`, `.svg`) и source-архив + `SHA256SUMS`.
+- [x] Скрипт `scripts/verify-binary-abi.sh` проверяет `ar t` (только `.xz`), `DT_NEEDED` и максимальную версию `GLIBC`.
+- [x] Все проверки `./scripts/check.sh` проходят без ошибок.
+
+## Заметки по реализации и верификации
+- `scripts/next-version.sh`: вычисляет следующую минорную версию строго по тегам `^v0\.([0-9]+)$` (`0.1` при отсутствии тегов, `v0.9` → `0.10`, игнорирует прочие теги); включает `--with-v`, `--tags-from-stdin` и `--self-test` (7/7 PASS, интегрирован в `scripts/check.sh`).
+- `scripts/verify-binary-abi.sh`: проверяет `DT_NEEDED` (запрет прямых GUI/GL/X11/Wayland/DBus библиотек), потолок `GLIBC <= 2.28` (`objdump -T` + `readelf -V`, опция `--warn-glibc` для локальных dev-сборок), архив `ar t` (`debian-binary`, `control.tar.xz`, `data.tar.xz`, запрет `*.zst`), метаданные `DEBIAN/control` (`libc6 (>= 2.28)` и отсутствие optional debug-only утилит из задачи `030`) и полный состав `/usr/`.
+- `scripts/build-deb.sh`: собирает `.deb` с `dpkg-deb --root-owner-group -Zxz --build`, нормализует права директорий (`0755`), генерирует `man`-страницу и автодополнения (`bash`/`zsh`/`fish`), добавляет `README.md`, DEP-5 `copyright` и `changelog.Debian.gz`; поддерживает `--version`, `--arch`, `--binary`, `--zigbuild`, `--warn-glibc`, `--lintian`.
+- `Makefile`: реализованы цели `next-version`, `deb`, `src-archive`, `verify-abi`.
+- `.github/workflows/ci.yml` и `.github/workflows/release.yml`: прогоняют качество/E2E под `Xvfb`, собирают релизный бинарник через `cargo-zigbuild` (`x86_64-unknown-linux-gnu.2.28`), проверяют установку в матрице `debian:10` / `debian:12` / `ubuntu:24.04` / `ubuntu:rolling`, и выполняют двухфазную атомарную публикацию (`draft: true` → загрузка 3 артефактов → проверка count → `draft: false --latest`) с поддержкой `[skip release]` и `concurrency`.
+- Локальная верификация (2026-12-27): `scripts/next-version.sh --self-test` (7/7 PASS), `scripts/build-deb.sh --binary ./bin/display-inspector --warn-glibc` (`Archive OK: debian-binary control.tar.xz data.tar.xz`, `DT_NEEDED OK: libgcc_s.so.1 libm.so.6 libc.so.6 ld-linux-x86-64.so.2`, права `0755`/`0644`), `make src-archive` + `sha256sum -c SHA256SUMS` (OK), `desktop-file-validate` и `appstreamcli validate --no-net` (OK), `./scripts/check.sh --quality-only` (6/6 PASS, включая YAML-валидацию workflow и `shellcheck` для всех скриптов).

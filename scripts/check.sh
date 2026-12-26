@@ -187,6 +187,11 @@ if [[ -x "${ROOT_DIR}/scripts/virtual-lab.sh" ]]; then
   echo "  virtual-lab dry-run validation passed."
 fi
 
+if [[ -x "${ROOT_DIR}/scripts/next-version.sh" ]]; then
+  "${ROOT_DIR}/scripts/next-version.sh" --self-test >/dev/null
+  echo "  next-version self-test passed."
+fi
+
 if [[ "$QUALITY_ONLY" -eq 0 ]]; then
   echo "==> [7/${TOTAL_STEPS}] Compile and publish latest binary (bin/display-inspector)"
   "${ROOT_DIR}/scripts/build-latest.sh"

@@ -1,0 +1,165 @@
+name: CI
+
+on:
+  pull_request:
+    branches: [main]
+  push:
+    branches: [main]
+
+permissions:
+  contents: read
+
+concurrency:
+  group: ci-${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
+
+env:
+  CARGO_TERM_COLOR: always
+
+jobs:
+  quality:
+    name: Quality & E2E (Xvfb)
+    runs-on: ubuntu-24.04
+    timeout-minutes: 25
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Install system dependencies
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends \
+            build-essential pkg-config binutils xz-utils python3 \
+            shellcheck xvfb xauth \
+            libgl1 libegl1 libx11-6 libwayland-client0 libxkbcommon0 \
+            fonts-dejavu-core desktop-file-utils appstream lintian
+
+      - name: Install Rust toolchain
+        uses: dtolnay/rust-toolchain@stable
+        with:
+          components: rustfmt, clippy
+
+      - name: Cache Cargo registry and target
+        uses: Swatinem/rust-cache@v2
+
+      - name: Validate next-version.sh logic
+        run: ./scripts/next-version.sh --self-test
+
+      - name: Run repository quality checks
+        run: ./scripts/check.sh --quality-only
+
+      - name: Validate desktop and AppStream metadata
+        run: |
+          desktop-file-validate packaging/display-inspector.desktop
+          appstreamcli validate --no-net packaging/io.github.display_inspector.metainfo.xml
+
+      - name: Run Xvfb E2E leak detection tests
+        run: |
+          xvfb-run -a -s "-screen 0 1280x800x24" \
+            cargo test --test e2e_xvfb_leaks --all-features -- --nocapture
+
+  build-deb:
+    name: Build & Verify .deb (glibc <= 2.28, xz)
+    runs-on: ubuntu-24.04
+    timeout-minutes: 30
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+
+      - name: Install packaging and cross-build dependencies
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends \
+            build-essential pkg-config dpkg-dev binutils xz-utils gzip \
+            lintian python3 curl ca-certificates
+
+      - name: Install Rust toolchain
+        uses: dtolnay/rust-toolchain@stable
+        with:
+          targets: x86_64-unknown-linux-gnu
+
+      - name: Install Zig
+        uses: goto-bus-stop/setup-zig@v2
+        with:
+          version: 0.13.0
+
+      - name: Install cargo-zigbuild
+        uses: taiki-e/install-action@v2
+        with:
+          tool: cargo-zigbuild
+
+      - name: Cache Cargo registry and target
+        uses: Swatinem/rust-cache@v2
+
+      - name: Compute candidate version
+        id: ver
+        run: |
+          VERSION="$(./scripts/next-version.sh)"
+          echo "version=${VERSION}" >> "$GITHUB_OUTPUT"
+          echo "Candidate version: ${VERSION}"
+
+      - name: Build glibc 2.28-compatible binary and .deb
+        env:
+          DISPLAY_INSPECTOR_VERSION: ${{ steps.ver.outputs.version }}
+        run: |
+          ./scripts/build-deb.sh \
+            --version "${DISPLAY_INSPECTOR_VERSION}" \
+            --arch amd64 \
+            --zigbuild \
+            --lintian
+
+      - name: Strict ABI and .deb archive verification
+        run: |
+          ./scripts/verify-binary-abi.sh --deb dist/*.deb --max-glibc 2.28
+
+      - name: Upload .deb artifact for install matrix
+        uses: actions/upload-artifact@v4
+        with:
+          name: display-inspector-deb-amd64
+          path: dist/display-inspector_*.deb
+          if-no-files-found: error
+          retention-days: 7
+
+  install-matrix:
+    name: Install Smoke Test (${{ matrix.os }})
+    needs: build-deb
+    runs-on: ubuntu-24.04
+    timeout-minutes: 15
+    strategy:
+      fail-fast: false
+      matrix:
+        os:
+          - debian:10
+          - debian:12
+          - ubuntu:24.04
+          - ubuntu:rolling
+    container:
+      image: ${{ matrix.os }}
+    steps:
+      - name: Download .deb artifact
+        uses: actions/download-artifact@v4
+        with:
+          name: display-inspector-deb-amd64
+          path: dist
+
+      - name: Configure archive mirrors for EOL Debian 10 (Astra 1.7 ABI)
+        if: matrix.os == 'debian:10'
+        run: |
+          sed -i 's|deb.debian.org/debian|archive.debian.org/debian|g' /etc/apt/sources.list
+          sed -i 's|security.debian.org/debian-security|archive.debian.org/debian-security|g' /etc/apt/sources.list
+          sed -i '/buster-updates/d' /etc/apt/sources.list
+          echo 'Acquire::Check-Valid-Until "false";' > /etc/apt/apt.conf.d/99no-check-valid-until
+
+      - name: Install .deb and run smoke checks
+        run: |
+          DEB="$(ls dist/display-inspector_*.deb | head -n 1)"
+          dpkg -i "$DEB"
+          display-inspector --version
+          display-inspector --help | head -n 20
+          test -f /usr/share/applications/display-inspector.desktop
+          test -f /usr/share/icons/hicolor/scalable/apps/display-inspector.svg
+          test -f /usr/share/man/man1/display-inspector.1.gz
+          test -f /usr/share/bash-completion/completions/display-inspector
+          dpkg -s display-inspector | grep -E '^(Package|Version|Status|Architecture):'
