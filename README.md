@@ -1,188 +1,245 @@
 # display-inspector
 
-Автономная production-ready утилита на **Rust** (**CLI + TUI + GUI в едином бинарном файле**) для инспекции клиентов оконных серверов Linux (**Xorg / X11**, **XWayland**, с диагностикой среды **Wayland** и GPU-буферов), поиска утечек серверных ресурсов в реальном времени и **после завершения процесса**, а также визуального анализа окон, пиксмапов и курсоров.
+**English** · [Русский](README.ru.md)
+
+A standalone single-binary Rust utility (CLI, TUI, and GUI) for inspecting Linux Xorg/X11 and XWayland clients, diagnosing Wayland and GPU stacks, capturing visual resources, and detecting server resource leaks both live and after process exit.
 
 ---
 
-## Ключевые преимущества
+## Quickstart: Install & Run
 
-- **Единый автономный бинарник без жёстких GUI-зависимостей:** инспекция X11 работает через pure-Rust `x11rb` и `/proc` без линковки к `libX11.so` / `libxcb.so`. Режим `--gui` загружает графические библиотеки динамически (`dlopen`) с программным fallback (`llvmpipe`), поэтому CLI/TUI гарантированно запускается даже на минимальном сервере по SSH.
-- **Многоуровневый детектор утечек:**
-  - *в реальном времени:* алгоритм «нижней полки» (rolling floor) ловит непрерывные и ступенчатые утечки `Cursor`, `Pixmap`, `GC`, `Window` без ложных срабатываний на кэшах рендера;
-  - *после остановки процесса:* отслеживает `SetCloseDownMode(RetainPermanent/RetainTemporary)`, унаследованные X11-сокеты без `FD_CLOEXEC`, `Zombie`/`D`-состояния и удержание ссылок композитором/WM.
-- **История и экспорт:** кольцевой буфер до **10 000 записей** (< 5 МиБ RAM), **новейшая запись всегда сверху**, таймстампы с точностью до секунды (`YYYY-MM-DD HH:MM:SS`), скрытие/очистка неизменившихся снимков и атомарный экспорт в `.txt`.
-- **Визуальный инспектор элементов (1:1):** захват окон, отдельных `Pixmap` и активного курсора (RGBA), группировка дубликатов утечек и просмотр в режиме «Как выглядят утекающие элементы».
-- **Безопасность по умолчанию:** работа без `root`, защита от переиспользования PID через `(pid, starttime)`, маркировка собственных соединений `[self]`, таймауты сокетов X11 и маскировка секретов при экспорте.
+1. Open the [GitHub Releases page](https://github.com/Hultyrhik/display-inspector/releases).
+2. Copy the link to the latest `.deb` package (`display-inspector_<VERSION>_amd64.deb`).
+3. Download it in your terminal:
 
-## Матрица совместимости
+   ```bash
+   wget <paste-deb-url-here>
+   ```
 
-| ОС | `glibc` | Окружение / Особенности | Оконные серверы | Статус |
-| --- | --- | --- | --- | --- |
-| **Astra Linux 1.7** | 2.28 | Fly, PARSEC / МРД / МКЦ / ЗПС, `dpkg` 1.19 (`-Zxz`) | Xorg / X11 | Поддерживается (`.deb` `amd64`) |
-| **Astra Linux 1.8** | 2.36 | Fly, PARSEC / ЗПС | Xorg / X11, XWayland | Поддерживается (`.deb` `amd64`) |
-| **Ubuntu 24.04 LTS** | 2.39 | GNOME / Wayland | XWayland, Xorg / X11, диагностика Wayland | Поддерживается (`.deb` `amd64`) |
-| **Ubuntu 26.04 LTS** | ≥ 2.39 | GNOME / Wayland (XWayland on-demand) | XWayland, Xorg / X11, диагностика Wayland | Поддерживается (`.deb` `amd64`) |
+4. Install the package:
 
-**Архитектуры:** готовый `.deb`-пакет публикуется для `amd64`; исходный код переносим и собирается из исходников на `arm64` (в т.ч. Байкал-М) и `e2k` (Эльбрус).
+   ```bash
+   sudo apt install ./display-inspector_*.deb
+   ```
+
+   > Optional: download `SHA256SUMS` from the same release and verify with `sha256sum -c SHA256SUMS --ignore-missing` before installing.
+
+5. Launch using one of the main modes:
+
+   ```bash
+   # 1. Interactive TUI (live client list & leak detector)
+   display-inspector
+   display-inspector -a firefox
+
+   # 2. Graphical UI (single binary; also available in the desktop app menu)
+   display-inspector --gui
+
+   # 3. One-shot CLI snapshot (great for SSH, pipes, and scripts)
+   display-inspector -a myapp --once
+   display-inspector --leaks-only --once
+
+   # 4. Non-intrusive environment self-check
+   display-inspector doctor
+   ```
+
+   Check your installation with `display-inspector --version` and `man display-inspector`.
 
 ---
 
-## Quickstart (быстрый старт за 60 секунд)
+## Quickstart: Development
 
-### 1. Установка из GitHub Releases (`.deb`)
-
-Скачайте `display-inspector_<VER>_amd64.deb` и `SHA256SUMS` со страницы **GitHub Releases**, проверьте контрольную сумму и установите пакет:
+### Setup & First Build
 
 ```bash
-sha256sum -c SHA256SUMS --ignore-missing
-sudo apt install ./display-inspector_*_amd64.deb
-
-display-inspector --version
-man display-inspector
-```
-
-### 2. Сборка из исходников
-
-```bash
+# Bootstrap Rust toolchain and build dependencies (or use: make install-dependencies)
 ./scripts/bootstrap-dev.sh
-source "$HOME/.cargo/env"   # если rustup был установлен впервые
-cargo build --release
-make deb
+source "$HOME/.cargo/env"   # if rustup was just installed
+
+make check-dependencies     # verify system packages and Cargo tools
+make install-hooks          # install pre-commit hooks
+make build                  # release build -> bin/display-inspector
 ```
 
-Для установки всех системных зависимостей разработки на Ubuntu 24.04 / 26.04 одной командой используйте `make install-dependencies`, а для проверки окружения — `make check-dependencies`. Для локальной сборки `.deb` с совместимостью под Astra Linux 1.7 (`glibc <= 2.28`, требуются `zig` и `cargo-zigbuild`) выполните:
+### Useful `make` Targets
+
+| Target | Purpose |
+| --- | --- |
+| `make check` | Full suite: `fmt`, strict `clippy`, tests, hygiene/link checks, `shellcheck`, build, smoke test |
+| `make fmt` | Format workspace with `cargo fmt --all` |
+| `make lint` | Strict `clippy` (both `--all-features` and headless `--no-default-features`) |
+| `make test` | Run all unit and integration tests |
+| `make build` / `make build-dev` | Compile release or debug binary to `bin/display-inspector` |
+| `make run-latest` | Run `./bin/display-inspector` |
+| `make smoke` | Execute smoke-run checks against `bin/display-inspector` |
+| `make deb` | Build `.deb` (`-Zxz`, Astra Linux 1.7 compatible) and verify structure/ABI |
+| `make src-archive` | Create source tarball and update `dist/SHA256SUMS` |
+| `make verify-abi` | Check `DT_NEEDED` and `GLIBC` symbol versions on `bin/display-inspector` |
+| `make next-version` | Print next automatic release version (`0.1` → `0.2` → …) |
+| `make local-matrix` | Run local multi-scenario test matrix |
+| `make virtual-lab-dry` | Validate Docker/Podman OS & display-server matrix (`virtual-lab`, `virtual-lab-x11`, `virtual-lab-wayland`) |
+| `make install-dependencies` | Install dev apt packages, `rustup`, `cargo-zigbuild`, and `cargo-deny` (Ubuntu/Debian) |
+| `make check-dependencies` | Check which dev dependencies are installed |
+
+For a local `.deb` targeting Astra Linux 1.7 (`glibc <= 2.28`, requires `zig` and `cargo-zigbuild`):
 
 ```bash
 make deb ARGS="--zigbuild --lintian"
 ```
 
-### 3. Основные сценарии запуска
+<details>
+<summary>Optional debug-only comparison targets (not required for build, tests, or release)</summary>
+
+| Target | Purpose |
+| --- | --- |
+| `make check-debug-alternatives` | Show status of installed reference CLI tools (`xrestop`, `xlsclients`, etc.) |
+| `make install-debug-alternatives` | Install optional reference tools (preview with `install-debug-alternatives-dry`) |
+| `make compare-alternatives` | Differential check against reference tools under isolated `Xvfb` |
+| `make compare-alternatives-live` | Read-only differential check on the current `DISPLAY` / `WAYLAND_DISPLAY` |
+
+</details>
+
+---
+
+## Project Reference
+
+**Contents:** [Features](#features) · [Compatibility](#compatibility) · [Usage Recipes](#usage-recipes) · [TUI Modes & Keybindings](#tui-modes--keybindings) · [Architecture](#architecture) · [QA / CI Watchdog](#qa--ci-watchdog) · [CI/CD & Packaging](#cicd--packaging) · [Troubleshooting](#troubleshooting) · [Documentation](#documentation)
+
+### Features
+
+- **Single binary, no hard GUI deps:** X11 inspection uses pure-Rust `x11rb` and `/proc` without linking `libX11.so`/`libxcb.so`. `--gui` loads graphics libraries via `dlopen` with software fallback (`llvmpipe`), so CLI/TUI works over minimal SSH sessions.
+- **Live & post-exit leak detection:**
+  - *Live:* rolling-floor algorithm flags sustained and staircase leaks (`Cursor`, `Pixmap`, `GC`, `Window`) while ignoring render caches.
+  - *Post-exit:* detects `SetCloseDownMode(RetainPermanent/RetainTemporary)`, inherited X11 sockets missing `FD_CLOEXEC`, `Zombie`/`D` states, and WM/compositor proxy retention.
+- **History, baselines & exports:** ring buffer up to **10,000 snapshots** (< 5 MiB RAM), newest-first, second-precision timestamps (`YYYY-MM-DD HH:MM:SS`), unchanged-row filter/purge, baseline diffs, and atomic export to `.txt`, `.json`, `.csv`, `.md`, or sanitized `.tar.gz` diagnostic bundles (`--anonymize`).
+- **X11 `RECORD` & visual inspector:** opt-in live `Create*`/`Free*` XID lifecycle tracing (`--trace-xid`) and 1:1 RGBA capture/PNG dump of windows, pixmaps, and the active cursor (`--inspect-visual`).
+- **Self-check & bilingual UI:** built-in `display-inspector doctor` diagnostics, `demo-leak` generator, and runtime `EN` ↔ `RU` UI toggle (`L` in TUI; auto-detected from locale).
+- **Safe by default:** runs without `root`, tracks `(pid, starttime)` to prevent PID-reuse bugs, labels its own connections `[self]`, enforces X11 socket timeouts, and redacts secrets/cookies on export.
+
+### Compatibility
+
+| OS | `glibc` | Environment / Notes | Display Servers | Status |
+| --- | --- | --- | --- | --- |
+| **Astra Linux 1.7** | 2.28 | Fly, PARSEC / ZPS, `dpkg` 1.19 (`-Zxz`) | Xorg / X11 | Supported (`.deb` `amd64`) |
+| **Astra Linux 1.8** | 2.36 | Fly, PARSEC / ZPS | Xorg / X11, XWayland | Supported (`.deb` `amd64`) |
+| **Ubuntu 24.04 LTS** | 2.39 | GNOME / Wayland | XWayland, Xorg / X11, Wayland diagnostics | Supported (`.deb` `amd64`) |
+| **Ubuntu 26.04 LTS** | ≥ 2.39 | GNOME / Wayland (XWayland on-demand) | XWayland, Xorg / X11, Wayland diagnostics | Supported (`.deb` `amd64`) |
+
+Prebuilt `.deb` packages target `amd64`. Source builds also support `arm64` (e.g. Baikal-M) and `e2k` (Elbrus).
+
+### Usage Recipes
 
 ```bash
-# Интерактивный TUI-список всех клиентов (ручное обновление)
-display-inspector
-
-# Мгновенный регистронезависимый поиск приложения (автообновление раз в 1 с)
-display-inspector -a firefox
-
-# Разрешение конфликтов при нескольких одноимённых клиентах
+# Disambiguate multiple clients with the same name
 display-inspector -a firefox --pid 12345
 display-inspector -a firefox --id 0x00400000
 
-# Разовый снимок и расширенная отладка (удобно для SSH и скриптов)
+# One-shot snapshot with extended debug output
 display-inspector -a myapp --once --debug
-display-inspector --leaks-only --once
 
-# Сохранение истории мониторинга в .txt
+# Export history (txt, json, csv, md) or a sanitized bug-report bundle
 display-inspector -a demo --pid 12345 -o report.txt
+display-inspector -a demo -o report.json --anonymize
+display-inspector -a demo --export-bundle diag.tar.gz --anonymize
 
-# Запуск графического интерфейса (единый бинарник, или через ярлык в меню)
-display-inspector --gui
+# Baseline capture and diff
+display-inspector -a myapp --save-baseline before.json
+display-inspector -a myapp --diff-baseline before.json
 
-# Полный профиль ОС, графического стека, пайплайна вывода и источников данных
+# Live X11 RECORD XID lifecycle trace (Create*/Free*)
+display-inspector -a myapp --trace-xid
+
+# Inspect OS, display stack, output pipeline, and data sources
 display-inspector --system-info --debug
 
-# Список всех найденных X11 / XWayland / SSH / Wayland дисплеев (без пробуждения спящего XWayland)
+# Discover displays without waking on-demand XWayland; connect explicitly
 display-inspector --list-displays
-
-# Подключение к конкретному дисплею и явному файлу куки XAUTHORITY
 display-inspector --display :0 --xauthority /run/user/$(id -u)/.mutter-Xwaylandauth.XXXXXX
 
-# Разовая проба X11-дисплея и захват визуальных элементов (1:1 PNG)
+# Probe a display or dump visual elements as 1:1 PNGs
 display-inspector --probe-display --display :99
 display-inspector -a demo --inspect-visual --dump-visual ./visual-dump
 
-# Генерация автодополнений shell (bash, zsh, fish)
+# Generate shell completions (bash, zsh, fish)
 display-inspector completions bash
 ```
 
-### 4. Самопроверка детектора утечек за 10 секунд (`demo-leak`)
-
-Встроенная подкоманда `demo-leak` позволяет мгновенно воспроизвести утечку и проверить её обнаружение в соседнем терминале или в `--gui`:
+**Built-in leak self-test (`demo-leak`):**
 
 ```bash
-# Терминал 1: утечка 30 курсоров по 5 шт/с с удержанием 5 с
+# Terminal 1: leak 30 cursors at 5/s, hold 5s
 display-inspector demo-leak --resource cursor --count 30 --rate 5 --hold-seconds 5
 
-# Терминал 2: наблюдение за утечкой в реальном времени
+# Terminal 2: watch the leak live
 display-inspector -a demo-leak --debug
 ```
 
-Другие полезные режимы `demo-leak` (подробно — `display-inspector demo-leak --help`):
-- `--resource <cursor|pixmap|gc|window|mixed>` и `--pixmap-size 64x64`;
-- `--staircase-interval-secs <S>` — ступенчатые всплески утечки;
-- `--retain-after-exit` — вызов `SetCloseDownMode(RetainPermanent)` (утечка после выхода процесса);
-- `--inherit-fd-seconds <S>` — удержание унаследованного X11-сокета после выхода;
-- `--cleanup` — эталонный «здоровый» клиент (корректно освобождает все ресурсы);
-- `--cleanup-xid <XID>` — очистка сохранённого слота клиента.
+Useful `demo-leak` flags (`display-inspector demo-leak --help`): `--resource <cursor|pixmap|gc|window|mixed>`, `--pixmap-size 64x64`, `--staircase-interval-secs <S>`, `--retain-after-exit`, `--inherit-fd-seconds <S>`, `--cleanup` (clean control), `--cleanup-xid <XID>`.
 
----
+### TUI Modes & Keybindings
 
-## Режимы обновления и горячие клавиши
-
-| Параметр | Режим списка (`AppList`) | Режим выбранного приложения (`AppWatch`) |
+| Mode | Refresh | History |
 | --- | --- | --- |
-| Автообновление | **Выключено** (строго вручную) | **Включено**, монотонно раз в **1 с** |
-| Как обновить вручную | `r` / `F5` (или кнопка `Refresh` в GUI) | `r` / `F5` (немедленный внеочередной опрос) |
-| История записей | — | До **10 000 записей**, **новейшая всегда сверху** |
-| Формат времени | `YYYY-MM-DD HH:MM:SS` | `YYYY-MM-DD HH:MM:SS` |
-| Экспорт | — | Все записи в `.txt` (`w`/`e` или кнопка в GUI) |
+| **Client list (`AppList`)** | Optional auto-refresh (default **2s**, pause with `p`/`Space`) or manual (`r`/`F5`) | Current snapshot |
+| **App watch (`AppWatch`)** | Monotonic **1s** auto-refresh (pause with `p`/`Space`) or manual (`r`/`F5`) | Up to **10,000** newest-first rows (`YYYY-MM-DD HH:MM:SS`) |
 
-### Горячие клавиши TUI
-
-| Контекст | Клавиша | Действие |
+| Context | Key | Action |
 | --- | --- | --- |
-| Глобально | `q` / `Ctrl+C` | Выход (с гарантированным восстановлением терминала) |
-| Глобально | `d` | Показать / скрыть отладочную панель (`Debug Info` и тайминги) |
-| Глобально | `D` | Открыть селектор обнаруженных дисплеев и переключиться на лету |
-| Глобально | `?` | Открыть / закрыть справку |
-| Список (`AppList`) | `r` / `F5` | Ручное обновление списка клиентов |
-| Список (`AppList`) | `↑`/`↓` (`k`/`j`), `PgUp`/`PgDn`, `Home`/`End` | Навигация по таблице |
-| Список (`AppList`) | `/` | Интерактивный поиск по имени / `WM_CLASS` / заголовку |
-| Список (`AppList`) | `l` | Фильтр «только утечки / осиротевшие» (исключает `[self]`) |
-| Список (`AppList`) | `s` / `S` | Сменить колонку сортировки / направление (`asc`/`desc`) |
-| Список (`AppList`) | `Enter` | Открыть выбранное приложение в режиме слежения (`AppWatch`) |
-| Слежение (`AppWatch`) | `Esc` / `Backspace` | Вернуться к списку приложений |
-| Слежение (`AppWatch`) | `p` / `Space` | Пауза / возобновление автообновления `1 с` |
-| Слежение (`AppWatch`) | `r` / `F5` | Внеочередной опрос прямо сейчас |
-| Слежение (`AppWatch`) | `c` | Скрыть / показать неизменившиеся снимки истории |
-| Слежение (`AppWatch`) | `X` | Удалить неизменившиеся снимки (с подтверждением) |
-| Слежение (`AppWatch`) | `w` / `e` | Экспортировать историю снимков в `.txt` |
+| Global | `q` / `Ctrl+C` | Quit (always restores terminal) |
+| Global | `d` | Toggle debug panel (`Debug Info` & poll timings) |
+| Global | `D` | Open display picker and switch live |
+| Global | `L` | Toggle UI language (`EN` ↔ `RU`) |
+| Global | `b` / `B` / `f` | Capture baseline / clear baseline / filter changed rows (`Δ ≠ 0`) |
+| Global | `?` | Toggle help overlay |
+| `AppList` | `r` / `F5` | Refresh client list now |
+| `AppList` | `p` / `Space` | Pause / resume 2s list auto-refresh |
+| `AppList` | `↑`/`↓` (`k`/`j`), `PgUp`/`PgDn`, `Home`/`End` | Move selection |
+| `AppList` | `/` | Search by name, `WM_CLASS`, or title |
+| `AppList` | `l` | Filter leaks / orphans only (excludes `[self]`) |
+| `AppList` | `s` / `S` | Change sort column / direction |
+| `AppList` | `Enter` | Open selected app in `AppWatch` |
+| `AppWatch` | `Esc` / `Backspace` | Return to `AppList` |
+| `AppWatch` | `p` / `Space` | Pause / resume 1s watch refresh |
+| `AppWatch` | `r` / `F5` | Poll immediately |
+| `AppWatch` | `t` / `u` | Toggle X11 `RECORD` XID trace / filter unfreed XIDs only |
+| `AppWatch` | `c` | Hide / show unchanged snapshots |
+| `AppWatch` | `X` | Purge unchanged snapshots (with confirmation) |
+| `AppWatch` | `w` / `e` | Export history (`txt`/`json`/`csv`/`md`) |
 
-Поддержка legacy-терминалов: флаги `--color <auto|always|never>`, `--ascii` и переменная `NO_COLOR`.
+Legacy terminal support: `--color <auto|always|never>`, `--ascii`, and `NO_COLOR`.
 
----
-
-## Архитектура и компоненты
+### Architecture
 
 ```mermaid
 flowchart TD
-    subgraph OS["Окружение Linux (Xorg / XWayland / Wayland / /proc)"]
-        X11["X11-сокет / XRes v1.2 / XComposite / XFixes"]
+    subgraph OS["Linux Environment (Xorg / XWayland / Wayland / /proc)"]
+        X11["X11 socket / XRes v1.2 / XComposite / XFixes / RECORD"]
         PROC["/proc/<pid> (stat, cmdline, fd, status)"]
     end
 
-    subgraph Core["crates/core (display-inspector-core, без UI-зависимостей)"]
-        BE["X11Backend (pure-Rust x11rb, таймауты, AtomCache)"]
-        LEAK["LeakDetector (rolling floor + 4 post-exit сценария)"]
-        SYS["SystemDisplayProfile (ОС, стек, источники)"]
-        VIS["VisualCapture (1:1 RGBA windows/pixmaps/cursor, PNG)"]
-        FIX["fixtures (валидные/утекающие/невалидные сценарии)"]
-        SESS["SessionController & HistoryBuffer (10 000 записей, < 5 МиБ)"]
-        EXP["Export (.txt, атомарный, маскировка секретов)"]
+    subgraph Core["crates/core (display-inspector-core, UI-free)"]
+        BE["X11Backend (pure-Rust x11rb, timeouts, AtomCache)"]
+        LEAK["LeakDetector (rolling floor + 4 post-exit cases)"]
+        REC["RecordSession (Create*/Free* XID tracing)"]
+        SYS["SystemDisplayProfile & doctor"]
+        VIS["VisualCapture (1:1 RGBA + built-in PNG)"]
+        SESS["SessionController & HistoryBuffer (10k rows, < 5 MiB)"]
+        EXP["Export (txt/json/csv/md, .tar.gz bundle, baseline)"]
     end
 
-    subgraph Front["Единый бинарник src/ (display-inspector)"]
-        CLI["cli / TUI (ratatui, TerminalGuard, completions, manpage)"]
+    subgraph Front["Single binary src/ (display-inspector)"]
+        CLI["cli / TUI (clap, ratatui, watchdog, completions, manpage)"]
         GUI["gui (eframe/egui + glow, dlopen + software fallback)"]
     end
 
     X11 --> BE
+    X11 --> REC
     PROC --> BE
     PROC --> SYS
     X11 --> VIS
     BE --> LEAK
     LEAK --> SESS
+    REC --> CLI
+    REC --> GUI
     SESS --> EXP
     SESS --> CLI
     SESS --> GUI
@@ -190,69 +247,29 @@ flowchart TD
     SYS --> GUI
     VIS --> CLI
     VIS --> GUI
-    FIX --> CLI
 ```
 
-- **`crates/core` (`display-inspector-core`):** UI-независимое ядро. Содержит конвейерный pure-Rust опрос `x11rb` (`XRes` v1.2/v1.0) с таймаутами на сокете и `AtomCache`, защиту от переиспользования PID по `(pid, starttime)` из `/proc/<pid>/stat`, маркировку собственных соединений `[self]`, детектор утечек (4 сценария post-exit и rolling floor), инспектор ОС/стека/источников (`system_info.rs`), захват визуальных элементов 1:1 RGBA + PNG-кодировщик без внешних зависимостей (`visual.rs`), а также библиотеку эталонных фикстур (`fixtures.rs`) для `demo-leak` и `test-app`. В `core` запрещены `unwrap()`/`expect()`.
-- **`SessionController` & `HistoryBuffer`:** единая логика режимов (`AppList` без автотаймера и `AppWatch` с монотонным 1-секундным тикером), компактное хранение до 10 000 записей (< 5 МиБ RAM, newest-first), скрытие/удаление неизменившихся снимков и потоковый атомарный экспорт в `.txt` с очисткой чувствительных данных.
-- **`src/cli` (CLI и TUI):** `clap`-интерфейс, разрешение конфликтов `-a` (`--pid`/`--id`), интерактивный `ratatui` TUI с `TerminalGuard` (корректное восстановление терминала при сигналах и обрыве SSH), поддержка `NO_COLOR`/`--ascii`, генерация completions (`bash`/`zsh`/`fish`) и man-страницы (`--generate-manpage <DIR>`).
-- **`src/gui` (GUI):** графический интерфейс на `eframe`/`egui` + `glow` с `dlopen`-загрузкой библиотек (0 жёстких GUI-зависимостей в `DT_NEEDED`), программным fallback для VM/RDP/VNC, встроенным кириллическим шрифтом `DejaVuSansMono.ttf`, масштабом по умолчанию 150% без горизонтального скролла, верхними вкладками («Приложения» и «Система и дисплей»), виртуализацией 10 000 строк, графиком с O(N) min/max-даунсэмплингом и визуальным инспектором элементов 1:1.
+- **`crates/core`:** UI-free core (`unsafe_code = deny`, no `unwrap()`/`expect()`). Houses the pure-Rust `x11rb` backend (`XRes` v1.2/v1.0), `(pid, starttime)` tracking, `[self]` marking, leak detection, `RECORD` XID tracer, `doctor`, visual capture + zero-dep PNG encoder, `SessionController`/`HistoryBuffer`, baseline diff, exporters, and test fixtures.
+- **`src/cli`:** `clap` CLI, `ratatui` TUI with `TerminalGuard`, non-interactive QA/CI Watchdog, shell completions, and manpage generation (`--generate-manpage`).
+- **`src/gui`:** `eframe`/`egui` + `glow` interface loaded via `dlopen` (zero hard GUI `DT_NEEDED` deps) with software fallback, bundled Cyrillic font (`DejaVuSansMono.ttf`), top tabs (*Applications*, *System & Display*), watch sub-tabs (*Overview*, *Visual Elements*, *RECORD Lifecycle*), virtualized 10k-row history table, and fast min/max-downsampled plots.
 
-### CI/CD и упаковка `.deb`
+### QA / CI Watchdog
 
-- Каждый `push` в `main` (без `[skip release]` в сообщении коммита) запускает [`.github/workflows/release.yml`](.github/workflows/release.yml) (также доступен ручной запуск через `workflow_dispatch`).
-- Версия увеличивается автоматически скриптом [`scripts/next-version.sh`](scripts/next-version.sh) (`0.1` → `0.2` → … → `0.10`, только минорный номер).
-- Сборка выполняется через `cargo-zigbuild` (`glibc <= 2.28` для совместимости с Astra Linux 1.7), упаковка — через `dpkg-deb --root-owner-group -Zxz` (без `zstd`, который не поддерживается `dpkg` 1.19 в Astra 1.7).
-- Проверки [`scripts/verify-binary-abi.sh`](scripts/verify-binary-abi.sh) и матрица установки в контейнерах `debian:10`, `debian:12`, `ubuntu:24.04`, `ubuntu:rolling` гарантируют совместимость до публикации.
-- Публикация в GitHub Releases атомарна (draft → загрузка `.deb`, `-src.tar.gz`, `SHA256SUMS` → проверка → publish).
+Run `display-inspector` alongside GUI integration tests with `--warmup-seconds`, `--until-exit`, `--post-exit-grace-secs` (default `3`), threshold checks, and guaranteed report/JUnit XML output even on `SIGTERM`/`SIGINT`.
 
-Локальные команды сборки (результат сохраняется в `dist/`):
+| Exit Code | Verdict | Meaning |
+| --- | --- | --- |
+| `0` | `PASS` | No leaks or threshold violations |
+| `1` | `ERROR` | System, X11 connection, or report-write error |
+| `2` | `ERROR` | Bad CLI arguments, ambiguous `-a`, or app did not appear within `--wait-for-app-secs` |
+| `10` | `FAIL` | `SuspectedLeak` / `OrphanedLeak` detected or threshold exceeded |
+| `124` | `TIMEOUT` | `--max-wait-seconds` expired in `--until-exit` mode |
+| `130` | `INTERRUPTED` | Interrupted by `SIGINT`/`SIGTERM` (reports still flushed) |
 
-```bash
-make next-version    # Показать следующую автоверсию
-make deb             # Собрать .deb (-Zxz) и проверить ABI/структуру пакета
-make src-archive     # Собрать архив исходников и обновить dist/SHA256SUMS
-make verify-abi      # Проверить DT_NEEDED и версии GLIBC у bin/display-inspector
-```
+<details>
+<summary>GitHub Actions & GitLab CI examples</summary>
 
-### Качество и разработка
-
-```bash
-make check           # Полный прогон ./scripts/check.sh (fmt, clippy, тесты, ссылки, сборка, smoke)
-make fmt             # Автоформатирование (cargo fmt)
-make lint            # Строгий clippy (all-features и headless no-default-features)
-make test            # Все юнит- и интеграционные тесты workspace
-make install-hooks   # Подключить pre-commit хуки
-make virtual-lab-dry # Проверка матрицы виртуального стенда Docker/Podman
-```
-
-**Опциональные debug-only цели сравнения с эталонными утилитами** (не требуются для сборки, тестов, `pre-commit` и релизного `.deb`):
-
-```bash
-make check-debug-alternatives    # Статус установленных сторонних CLI-утилит
-make install-debug-alternatives  # Установить опциональные утилиты сравнения
-make compare-alternatives        # Сравнительная проверка под изолированным Xvfb
-make compare-alternatives-live   # Только чтение: сравнение на текущем DISPLAY
-```
-
----
-
-## QA / CI Watchdog (автоматический контроль утечек)
-
-Неинтерактивный Watchdog позволяет запускать `display-inspector` параллельно с автотестами GUI-приложения, пропускать прогрев (`--warmup-seconds`), выполнять пост-проверку после завершения процесса (`--post-exit-grace-secs`, по умолчанию `3` с), проверять пороги и сохранять историю + JUnit XML даже при падении или `SIGTERM`/`SIGINT`.
-
-### Коды завершения (`Exit Codes`)
-
-| Код | Вердикт | Описание |
-|---|---|---|
-| `0` | `PASS` | Утечек и превышений заданных порогов не обнаружено |
-| `1` | `ERROR` | Системная ошибка, сбой подключения к X-серверу или ошибка записи отчёта |
-| `2` | `ERROR` | Ошибка аргументов CLI, конфликт кандидатов `-a` или приложение не появилось за `--wait-for-app-secs` |
-| `10` | `FAIL` | Обнаружена утечка (`SuspectedLeak` / `OrphanedLeak`) или нарушен порог |
-| `124` | `TIMEOUT` | Истёк защитный таймаут `--max-wait-seconds` в режиме `--until-exit` |
-| `130` | `INTERRUPTED` | Прервано по `SIGINT` / `SIGTERM` (отчёты `-o` / `--junit-xml` сохранены на диск) |
-
-### Пример для GitHub Actions
+**GitHub Actions**
 
 ```yaml
 - name: Check X11 resource leaks
@@ -273,7 +290,7 @@ make compare-alternatives-live   # Только чтение: сравнение
     '
 ```
 
-### Пример для GitLab CI
+**GitLab CI**
 
 ```yaml
 gui_leak_check:
@@ -297,78 +314,69 @@ gui_leak_check:
       junit: leak-junit.xml
 ```
 
----
+</details>
 
-## Troubleshooting
+### CI/CD & Packaging
 
-### Ubuntu 24.04 / 26.04 (Wayland и XWayland)
+- Pushes to `main` (without `[skip release]`) trigger [`.github/workflows/release.yml`](.github/workflows/release.yml) (also manually dispatchable).
+- [`scripts/next-version.sh`](scripts/next-version.sh) auto-increments the minor version (`0.1` → `0.2` → … → `0.10`).
+- Binaries are built with `cargo-zigbuild` (`glibc <= 2.28` for Astra Linux 1.7) and packaged with `dpkg-deb --root-owner-group -Zxz` (no `zstd`, for `dpkg` 1.19 compatibility).
+- [`scripts/verify-binary-abi.sh`](scripts/verify-binary-abi.sh) plus container install tests (`debian:10`, `debian:12`, `ubuntu:24.04`, `ubuntu:rolling`) gate every release.
+- Releases publish atomically (draft → upload `.deb`, `-src.tar.gz`, `SHA256SUMS` → verify → publish).
 
-- **Список клиентов пуст или нет X11-сокета:** современные сессии GNOME запускают `XWayland` лениво (*on-demand*) только при старте первого X11-приложения. Запустите любое X11-приложение (или тестовый клиент) — после этого сокет в `/tmp/.X11-unix/` появится автоматически.
-- **Автопоиск `XAUTHORITY` и ошибки доступа к `XWayland`:** `display-inspector` автоматически ищет куки в приоритетном порядке (строго в рамках прав текущего пользователя): `--xauthority` → `$XAUTHORITY` → `~/.Xauthority` → `/run/user/$UID/.mutter-Xwaylandauth.*` (GNOME Wayland в Ubuntu 24.04/26.04) → `/run/user/$UID/xauth_*` (KDE Plasma Wayland) → GDM / LightDM / Fly DM (Astra Linux) → переменные окружения собственных процессов того же UID (при работе по SSH). Содержимое байтов `MIT-MAGIC-COOKIE-1` никогда не выводится в логи или UI. При необходимости передайте путь явно через `--xauthority /path/to/Xauthority`.
-- **Почему не видно нативных Wayland-приложений в X11-таблице:** `XRes` видит только клиентов `Xorg`/`XWayland`. Нативные Wayland-клиенты используют свой протокол и не разделяют пространство XID; для общей картины ОС и стека используйте `display-inspector --system-info`.
+### Troubleshooting
 
-### Astra Linux 1.7 / 1.8 (PARSEC, ЗПС, VM)
+- **Ubuntu 24.04 / 26.04 (Wayland / XWayland):** GNOME starts `XWayland` lazily on the first X11 app. `XAUTHORITY` is auto-discovered strictly within your user permissions (`--xauthority` → `$XAUTHORITY` → `~/.Xauthority` → `/run/user/$UID/.mutter-Xwaylandauth.*` → `xauth_*` → DM paths → own process env). Cookie bytes are never logged. Native Wayland clients are not in `XRes`; use `--system-info` or `doctor` for full stack visibility.
+- **Astra Linux 1.7 / 1.8 (PARSEC, ZPS, VM):** Under `hidepid=2` or lower PARSEC levels, foreign `/proc/<pid>` entries are hidden (X11 clients still appear by XID). With ZPS enabled, sign the binary/`.deb` with your org key. VMs without 3D acceleration fall back to `llvmpipe` (requires `libgl1-mesa-dri`); otherwise use TUI or `--once`.
+- **SSH / `sudo` / constrained TTY:** Run as the graphical session owner (without `sudo`) or pass `DISPLAY` / `XAUTHORITY` explicitly: `display-inspector --display :0`. For SSH without X11 forwarding, use `--list-displays`, `--once`, `--ascii`, and `--color never`. On disconnect, `SessionController` keeps all history in `DISCONNECTED` state.
 
-- **Не видны процессы или их `PID`/имена (PARSEC / `hidepid=2`):** при включённом `hidepid=2` на `/proc` или при работе под более низким мандатным уровнем PARSEC ядро скрывает `/proc/<pid>` чужих или более привилегированных процессов. Запускайте `display-inspector` на соответствующем уровне целостности/секретности (либо учитывайте, что X11-клиент всё равно будет отображён по XID даже без доступа к `/proc`).
-- **Запуск в режиме ЗПС (`astra-digsig-control`):** при включённой замкнутой программной среде бинарник и `.deb`-пакет должны быть подписаны доверенным корпоративным ключом вашей организации перед развёртыванием на целевых АРМ.
-- **GUI в виртуальной машине без 3D-ускорения:** `--gui` автоматически переключается на программный рендеринг (`llvmpipe`). Убедитесь, что установлен пакет `libgl1-mesa-dri`; при отсутствии графических библиотек используйте TUI или `--once`.
+<details>
+<summary>Xorg 29-bit XID limits & <code>MaxClients</code> table</summary>
 
-### SSH, чужая сессия и `sudo`
+X11 resource IDs (`XID`) are 29 bits wide (`0x1FFF_FFFF`). `resource_id_mask` divides the space into client slots:
 
-- По умолчанию `sudo` сбрасывает `DISPLAY` и `XAUTHORITY`. Передавайте их явно или запускайте утилиту **без `sudo`** от имени владельца графической сессии:
+| `resource_id_mask` | XIDs per Client | Total Slots | Usable Slots |
+| --- | --- | --- | --- |
+| `0x007fffff` | `8,388,608` | `64` | `63` |
+| `0x003fffff` | `4,194,304` | `128` | `127` |
+| `0x001fffff` | `2,097,152` | `256` | `255` |
+| `0x000fffff` | `1,048,576` | `512` | `511` |
+| `0x0007ffff` | `524,288` | `1024` | `1023` |
+| `0x0003ffff` | `262,144` | `2048` | `2047` |
 
-```bash
-DISPLAY=:0 XAUTHORITY="$HOME/.Xauthority" display-inspector
-# либо при явном выборе дисплея:
-display-inspector --display :0
-```
+Raise the client cap in Xorg with `-maxclients <64..2048>` (or `Option "MaxClients"` in `xorg.conf.d`). Note: more slots shrink each client's XID pool. The inspector also tracks WM/compositor proxy growth (`Pixmap`/`Picture`) and classifies server health as `HEALTHY` (< 70%), `WARNING` (70–89% or XID/WM pressure), or `CRITICAL` (≥ 90% or orphaned slots).
 
-- При работе по SSH без проброса X11 используйте CLI/TUI-режим (`display-inspector --once` или `--system-info`). При проблемах с псевдографикой добавьте `--ascii` и `--color never`.
+</details>
 
-### Лимиты Xorg (29-бит XID, `MaxClients`, `-maxclients` и прокси-ресурсы WM)
+<details>
+<summary>Error codes</summary>
 
-В протоколе X11 идентификатор ресурса (`XID`) имеет ширину **29 бит** (`0x1FFF_FFFF`, старшие 3 бита `29..=31` всегда равны `0`). Пространство делится на пулы клиентов по `resource_id_mask` из ответа `Setup`:
+| Code | Meaning | What to check |
+| --- | --- | --- |
+| `E_DISPLAY_CONNECT` | Display connection failed | `DISPLAY`, `/tmp/.X11-unix/`, `-D` |
+| `E_AUTH` | X11 authorization rejected | `XAUTHORITY`, file permissions, session owner |
+| `E_SERVER_TIMEOUT` | X server timed out | Hung Xorg/GPU or slow SSH/VPN |
+| `E_MISSING_EXTENSION` | Required extension missing (`XRes`, etc.) | `xdpyinfo`, `Xvnc`/`xrdp`/XWayland support |
+| `E_IO` | I/O or export failure | Write permissions and free disk space |
+| `E_CONFIG` | Invalid flags or config | `display-inspector --help` |
+| `E_UNEXPECTED_PROTOCOL` | Unexpected X11 protocol reply | Retry with `--debug` and check `Debug Info` |
+| `E_UNEXPECTED` | Internal error | Retry with `--debug` and save a bundle |
 
-| `resource_id_mask` | Пул XID на клиента | Всего слотов (`total_client_slots`) | Доступно клиентам (`usable_client_slots`) |
-|---|---|---|---|
-| `0x007fffff` | `8 388 608` | `64` | `63` |
-| `0x003fffff` | `4 194 304` | `128` | `127` |
-| `0x001fffff` | `2 097 152` | `256` | `255` |
-| `0x000fffff` | `1 048 576` | `512` | `511` |
-| `0x0007ffff` | `524 288` | `1024` | `1023` |
-| `0x0003ffff` | `262 144` | `2048` | `2047` |
+</details>
 
-- **Увеличение лимита клиентов в Xorg:** передайте флаг `-maxclients <64|128|256|512|1024|2048>` (например, в конфигурации дисплейного менеджера или через `Option "MaxClients"` в `xorg.conf.d`). Чем больше слотов, тем меньше XID-пул на одно приложение (выше риск `BadIDChoice` при утечке).
-- **Уровни здоровья сервера (`Server Health & Limits`):** `HEALTHY` (`< 70%` слотов, нет сирот), `WARNING` (`70–89%` слотов, высокое давление на пул XID отдельного клиента или прокси-рост WM), `CRITICAL` (`>= 90%` слотов, наличие `OrphanedLeak` / осиротевших слотов или критическое заполнение пула XID).
-- **Прокси-ресурсы композитора / оконного менеджера (WM):** при утечке окон или буферов приложением дополнительные `Pixmap`/`Picture` могут накапливаться на стороне самого WM (`fly-wm`, `mutter`, `gnome-shell`, `kwin_x11`, `xfwm4`, `marco`, `picom`). Инспектор отслеживает прирост `Pixmap`/`Picture` у WM и предупреждает о возможном прокси-росте.
-- **Сырые параметры XID-пространства** (`resource_id_base`, `resource_id_mask`, `max_xids_per_client`, `total_client_slots`, `usable_client_slots`) доступны в debug-панели CLI/GUI и в шапке экспортируемых `.txt`-отчётов.
+### Documentation
 
-### Удалённые среды (SSH, RDP, VNC, VM) и коды ошибок
+Detailed design docs (in Russian):
 
-- **SSH без X11-форвардинга:** используйте `display-inspector --list-displays`, затем `display-inspector -D :0 --once` (или TUI). При `DISPLAY=localhost:10.0` (`ssh -X`/`-Y`) утилита предупредит, что проброшен локальный X-сервер клиента, и предложит переключиться на локальный дисплей хоста (`-D :0` / `-D :10`).
-- **Терминалы с ограничениями:** корректная работа в non-TTY, конвейерах (`SIGPIPE`/`BrokenPipe`), `TERM=dumb`, `NO_COLOR=1`, `--ascii` и окнах `40×12`. При разрыве/перезапуске X-сервера `SessionController` сохраняет всю накопленную историю (до 10 000 записей) в статусе `DISCONNECTED` для анализа и экспорта.
-- **0 / 1 / 2+ дисплеев и мониторы (RandR):** при 0 дисплеев выводится список проверенных путей (`/tmp/.X11-unix/`, `DISPLAY`, `WAYLAND_DISPLAY`); при 2+ дисплеях без `-D` в non-TTY возвращается код `2` и таблица кандидатов. Опрос мониторов выполняется строго через неблокирующий `RandR GetScreenResourcesCurrent` (без DDC/I2C EDID-фризов) и корректно деградирует при DPMS-сне или отсутствии `RandR` (в `Xvnc`/`xrdp`/VM).
+- [Architecture overview (`docs/architecture/README.md`)](docs/architecture/README.md)
+  - [OS matrix (`os-matrix.md`)](docs/architecture/os-matrix.md)
+  - [Window servers & protocols (`window-servers-and-protocols.md`)](docs/architecture/window-servers-and-protocols.md)
+  - [Libraries & alternatives (`libraries-and-alternatives.md`)](docs/architecture/libraries-and-alternatives.md)
+  - [Risks & packaging (`risks-and-packaging.md`)](docs/architecture/risks-and-packaging.md)
+  - [Virtual lab Docker/Podman (`virtual-lab.md`)](docs/architecture/virtual-lab.md)
+  - [Alternatives parity report (`alternatives-parity-report.md`)](docs/architecture/alternatives-parity-report.md)
+- [Roadmap & tasks (`docs/plan/README.md`)](docs/plan/README.md)
 
-| Код ошибки | Значение | Что проверить |
-|---|---|---|
-| `E_DISPLAY_CONNECT` | Ошибка подключения к дисплею | `DISPLAY`, сокеты `/tmp/.X11-unix/`, флаг `-D` |
-| `E_AUTH` | Отказ авторизации X11 | `XAUTHORITY`, права файла, владелец сессии |
-| `E_SERVER_TIMEOUT` | Таймаут ответа X-сервера | Зависание Xorg/GPU или медленный SSH/VPN |
-| `E_MISSING_EXTENSION` | Отсутствует расширение (`XRes` и др.) | `xdpyinfo`, совместимость `Xvnc`/`xrdp`/XWayland |
-| `E_IO` | Ошибка ввода-вывода / экспорта | Права на запись и свободное место на диске |
-| `E_CONFIG` | Ошибка флагов или конфигурации | `display-inspector --help` |
-| `E_UNEXPECTED_PROTOCOL` | Неожиданный ответ протокола X11 | Повторите с `--debug`, изучите `Debug Info` |
-| `E_UNEXPECTED` | Непредвиденная внутренняя ошибка | Повторите с `--debug` и сохраните отчёт |
+### License
 
----
-
-## Навигация по документации
-
-- [Архитектурная документация (`docs/architecture/README.md`)](docs/architecture/README.md)
-  - [Матрица ОС (`os-matrix.md`)](docs/architecture/os-matrix.md)
-  - [Оконные серверы и протоколы (`window-servers-and-protocols.md`)](docs/architecture/window-servers-and-protocols.md)
-  - [Выбор библиотек и альтернативы (`libraries-and-alternatives.md`)](docs/architecture/libraries-and-alternatives.md)
-  - [Риски и упаковка (`risks-and-packaging.md`)](docs/architecture/risks-and-packaging.md)
-  - [Виртуальный стенд Docker/Podman (`virtual-lab.md`)](docs/architecture/virtual-lab.md)
-  - [Отчёт паритета с альтернативами (`alternatives-parity-report.md`)](docs/architecture/alternatives-parity-report.md)
-- [План развития и задачи (`docs/plan/README.md`)](docs/plan/README.md)
+[MIT](LICENSE)
