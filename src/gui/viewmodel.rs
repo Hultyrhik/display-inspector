@@ -511,7 +511,7 @@ pub struct GuiViewModel {
     pub sort_descending: bool,
     /// `None` means pinned to Live (newest record at index `0`).
     /// `Some(idx)` pins the breakdown cards to history index `idx`.
-    pub selected_history_index: Option<usize>,
+    pub selected_history_sequence: Option<u64>,
     pub enabled_series: BTreeSet<ChartSeriesKey>,
     pub system_profile: Option<SystemDisplayProfile>,
     pub sys_display: SystemDisplayUiState,
@@ -564,7 +564,7 @@ impl GuiViewModel {
             leaks_only: false,
             sort_key: AppListSortKey::LeakStatus,
             sort_descending: true,
-            selected_history_index: None,
+            selected_history_sequence: None,
             enabled_series,
             system_profile: None,
             sys_display: SystemDisplayUiState::default(),
@@ -759,48 +759,57 @@ impl GuiViewModel {
         }
     }
 
-    /// Pins a specific reverse-chronological history row (`0` = newest).
-    pub fn pin_history_index(&mut self, index: usize, total_records: usize) {
-        if index < total_records {
-            self.selected_history_index = Some(index);
+    /// Pins a specific historical snapshot by `sequence_no` (returns to live if `sequence_no` is newest).
+    pub fn pin_history_sequence(&mut self, sequence_no: u64, history: &HistoryBuffer) {
+        match history.find_index_by_sequence(sequence_no) {
+            Some(0) => self.return_to_live(),
+            Some(_) => self.selected_history_sequence = Some(sequence_no),
+            None => {}
+        }
+    }
+
+    /// Pins a specific reverse-chronological history row (`0` = newest returns to live).
+    #[cfg_attr(not(test), allow(dead_code))]
+    pub fn pin_history_index(&mut self, index: usize, history: &HistoryBuffer) {
+        if index == 0 {
+            self.return_to_live();
+        } else if let Some(rec) = history.get(index) {
+            self.selected_history_sequence = Some(rec.sequence_no);
         }
     }
 
     /// Returns breakdown inspection back to the live newest record (`index 0`).
     pub fn return_to_live(&mut self) {
-        self.selected_history_index = None;
+        self.selected_history_sequence = None;
     }
 
     /// Toggles hiding unchanged snapshots while keeping the pinned row anchored by `sequence_no`.
     pub fn toggle_hide_unchanged(&mut self, history: &HistoryBuffer) {
-        let prev_seq = self
-            .selected_history_index
-            .and_then(|idx| history.get(idx))
-            .map(|r| r.sequence_no);
         self.hide_unchanged = !self.hide_unchanged;
-        self.remap_selection_after_purge(history, prev_seq);
+        self.remap_selection_after_purge(history);
     }
 
-    /// Remaps `selected_history_index` by `sequence_no` after toggling filter or purging rows.
-    /// Snaps cleanly back to Live (`None`) if the previously pinned record is no longer visible.
-    pub fn remap_selection_after_purge(&mut self, history: &HistoryBuffer, prev_seq: Option<u64>) {
-        let Some(seq) = prev_seq else {
-            self.selected_history_index = None;
+    /// Validates `selected_history_sequence` after new ticks, filter toggles, or purges.
+    /// Snaps cleanly back to Live (`None`) if the pinned record is newest, hidden, or gone.
+    pub fn remap_selection_after_purge(&mut self, history: &HistoryBuffer) {
+        let Some(seq) = self.selected_history_sequence else {
             return;
         };
         let Some(hist_idx) = history.find_index_by_sequence(seq) else {
-            self.selected_history_index = None;
+            self.selected_history_sequence = None;
             return;
         };
         if hist_idx == 0 {
-            self.selected_history_index = None;
+            self.selected_history_sequence = None;
             return;
         }
         let visible = history.visible_indices(self.hide_unchanged);
-        self.selected_history_index = visible.contains(&hist_idx).then_some(hist_idx);
+        if !visible.contains(&hist_idx) {
+            self.selected_history_sequence = None;
+        }
     }
 
-    /// Resolves the currently displayed [`TickRecord`] (pinned row or newest index `0`).
+    /// Resolves the currently displayed [`TickRecord`] (pinned `sequence_no` or newest index `0`).
     #[must_use]
     pub fn active_record<'a>(
         &self,
@@ -809,13 +818,14 @@ impl GuiViewModel {
         if history.is_empty() {
             return None;
         }
-        match self.selected_history_index {
-            Some(idx) => {
-                if let Some(rec) = history.get(idx) {
-                    Some((rec, idx, true))
-                } else {
-                    history.get(0).map(|rec| (rec, 0, false))
+        match self.selected_history_sequence {
+            Some(seq) => {
+                if let Some(idx) = history.find_index_by_sequence(seq) {
+                    if let Some(rec) = history.get(idx) {
+                        return Some((rec, idx, idx != 0));
+                    }
                 }
+                history.get(0).map(|rec| (rec, 0, false))
             }
             None => history.get(0).map(|rec| (rec, 0, false)),
         }
@@ -1001,24 +1011,45 @@ mod tests {
         assert!(!is_pinned);
         assert_eq!(live.total_objects, 13);
 
-        vm.pin_history_index(2, history.len());
+        vm.pin_history_index(2, &history);
         let Some((pinned, p_idx, is_pinned)) = vm.active_record(&history) else {
             panic!("expected pinned record");
         };
         assert_eq!(p_idx, 2);
         assert!(is_pinned);
         assert_eq!(pinned.total_objects, 3);
+        let pinned_seq = pinned.sequence_no;
+
+        // Arriving snapshots shift history indices +1, but pinned snapshot MUST NOT drift!
+        history.record_snapshot(&make_snap(20, 4), 103, 0, Vec::new());
+        let Some((still_pinned, new_idx, still_is_pinned)) = vm.active_record(&history) else {
+            panic!("expected still-pinned record");
+        };
+        assert_eq!(still_pinned.sequence_no, pinned_seq);
+        assert_eq!(still_pinned.total_objects, 3);
+        assert_eq!(new_idx, 3);
+        assert!(still_is_pinned);
 
         // Switching top-level tab preserves pinned history & filters.
         vm.search_query = "demo".to_owned();
         vm.switch_tab(TopTab::SystemDisplay);
         assert_eq!(vm.active_tab, TopTab::SystemDisplay);
         vm.switch_tab(TopTab::Applications);
-        assert_eq!(vm.selected_history_index, Some(2));
+        assert_eq!(vm.selected_history_sequence, Some(pinned_seq));
         assert_eq!(vm.search_query, "demo");
 
+        // Pinning newest row returns to live auto-updating mode.
+        vm.pin_history_index(0, &history);
+        assert_eq!(vm.selected_history_sequence, None);
+        let Some((live_again, live_idx, live_pinned)) = vm.active_record(&history) else {
+            panic!("expected live record");
+        };
+        assert_eq!(live_idx, 0);
+        assert!(!live_pinned);
+        assert_eq!(live_again.total_objects, 24);
+
         vm.return_to_live();
-        assert_eq!(vm.selected_history_index, None);
+        assert_eq!(vm.selected_history_sequence, None);
     }
 
     #[test]
@@ -1048,27 +1079,24 @@ mod tests {
 
         let mut vm = GuiViewModel::new(Language::En, false);
         // Pin unchanged interior seq 2 (index 2).
-        vm.pin_history_index(2, history.len());
+        vm.pin_history_index(2, &history);
         vm.toggle_hide_unchanged(&history);
         assert!(vm.hide_unchanged);
         // Hidden row snaps cleanly to Live (None).
-        assert_eq!(vm.selected_history_index, None);
+        assert_eq!(vm.selected_history_sequence, None);
 
         // Toggle back shows all; pin changed seq 3 (index 1).
         vm.toggle_hide_unchanged(&history);
         assert!(!vm.hide_unchanged);
-        vm.pin_history_index(1, history.len());
-        let prev_seq = vm
-            .selected_history_index
-            .and_then(|i| history.get(i))
-            .map(|r| r.sequence_no);
-        assert_eq!(prev_seq, Some(3));
+        vm.pin_history_index(1, &history);
+        assert_eq!(vm.selected_history_sequence, Some(3));
 
-        // Purge removes seq 2; seq 3 stays at index 1.
+        // Purge removes seq 2; seq 3 stays pinned by sequence_no (now still index 1).
         let report = history.purge_unchanged();
         assert_eq!(report.deleted_count, 1);
-        vm.remap_selection_after_purge(&history, prev_seq);
-        assert_eq!(vm.selected_history_index, Some(1));
+        vm.remap_selection_after_purge(&history);
+        assert_eq!(vm.selected_history_sequence, Some(3));
+        assert_eq!(vm.active_record(&history).map(|(_, i, _)| i), Some(1));
     }
 
     fn make_synthetic_profile() -> SystemDisplayProfile {
@@ -1265,14 +1293,18 @@ mod tests {
         assert!((history_viewport_height(21.0) - 420.0).abs() <= f32::EPSILON);
         assert!((history_viewport_height(f32::NAN) - 420.0).abs() <= f32::EPSILON);
 
-        // Attempting to pin a placeholder index outside `0..visible_len` must be a no-op.
+        // Attempting to pin a placeholder index outside `0..history.len()` must be a no-op.
+        let mut history = HistoryBuffer::new(20);
+        history.record_snapshot(&make_snap(1, 1), 100, 0, Vec::new());
+        history.record_snapshot(&make_snap(2, 1), 101, 0, Vec::new());
+        history.record_snapshot(&make_snap(3, 1), 102, 0, Vec::new());
         let mut vm = GuiViewModel::new(Language::En, false);
-        vm.pin_history_index(1, 3);
-        assert_eq!(vm.selected_history_index, Some(1));
-        vm.pin_history_index(5, 3);
-        assert_eq!(vm.selected_history_index, Some(1));
-        vm.pin_history_index(19, 0);
-        assert_eq!(vm.selected_history_index, Some(1));
+        vm.pin_history_index(1, &history);
+        assert_eq!(vm.selected_history_sequence, Some(2));
+        vm.pin_history_index(5, &history);
+        assert_eq!(vm.selected_history_sequence, Some(2));
+        vm.pin_history_index(19, &HistoryBuffer::new(20));
+        assert_eq!(vm.selected_history_sequence, Some(2));
     }
 
     #[test]

@@ -420,7 +420,7 @@ pub fn draw_top_tab_bar(
     if let Some(tab) = clicked_tab {
         vm.switch_tab(tab);
         if tab == TopTab::Applications && in_watch_mode {
-            vm.selected_history_index = None;
+            vm.selected_history_sequence = None;
             vm.hide_unchanged = false;
             vm.confirm_purge_unchanged = false;
             vm.watch_sub_tab = AppWatchSubTab::Overview;
@@ -798,7 +798,7 @@ struct AppListTableMetrics {
 }
 
 fn enter_watch_for_client(vm: &mut GuiViewModel, client_id: u32, actions: &mut ViewActions) {
-    vm.selected_history_index = None;
+    vm.selected_history_sequence = None;
     vm.watch_sub_tab = AppWatchSubTab::Overview;
     vm.visual.reset_for_client();
     actions.commands.push(WorkerCommand::ResetVisualTracker);
@@ -1248,7 +1248,7 @@ pub fn draw_app_watch_view(
             Language::En => "← Back to List",
         };
         if ui.button(back_lbl).clicked() {
-            vm.selected_history_index = None;
+            vm.selected_history_sequence = None;
             vm.hide_unchanged = false;
             vm.confirm_purge_unchanged = false;
             vm.visual.reset_for_client();
@@ -1444,7 +1444,7 @@ pub fn draw_app_watch_view(
             Language::Ru => "Вернуться к Live",
             Language::En => "Return to Live",
         };
-        if vm.selected_history_index.is_some()
+        if vm.selected_history_sequence.is_some()
             && ui
                 .button(RichText::new(return_live_lbl).strong().color(pal.accent))
                 .clicked()
@@ -2000,25 +2000,25 @@ pub fn draw_app_watch_view(
                 Language::Ru => "График ресурсов (клик по точке закрепляет снимок)",
                 Language::En => "Resource Plot (click a point to pin snapshot)",
             };
-            let selected_hist = vm.selected_history_index;
+            let selected_seq = vm.selected_history_sequence;
             let enabled_series = vm.enabled_series.clone();
-            let mut clicked_plot_idx = None;
+            let mut clicked_plot_seq = None;
             let plot_lang = vm.lang;
             draw_collapsible_block(ui, vm, "watch_plot", plot_title, pal, pal.border, |ui| {
-                clicked_plot_idx = draw_multi_series_plot(
+                clicked_plot_seq = draw_multi_series_plot(
                     ui,
                     &state.history,
                     state.generation,
                     &enabled_series,
-                    selected_hist,
+                    selected_seq,
                     baseline_marker,
                     plot_lang,
                     pal,
                     plot_cache,
                 );
             });
-            if let Some(clicked_idx) = clicked_plot_idx {
-                vm.pin_history_index(clicked_idx, state.history.len());
+            if let Some(clicked_seq) = clicked_plot_seq {
+                vm.pin_history_sequence(clicked_seq, &state.history);
             }
         });
 }
@@ -2651,12 +2651,17 @@ fn draw_watch_history_block(
                 if ui
                     .small_button(top_lbl)
                     .on_hover_text(match vm.lang {
-                        Language::Ru => "Вернуться к новейшей записи вверху истории",
-                        Language::En => "Scroll history table back to the newest record",
+                        Language::Ru => {
+                            "Вернуться к новейшей записи вверху истории и возобновить Live-обновление"
+                        }
+                        Language::En => {
+                            "Scroll history table back to the newest record and resume Live updates"
+                        }
                     })
                     .clicked()
                 {
                     vm.history_scroll_to_top_requested = true;
+                    vm.return_to_live();
                 }
 
                 if ui
@@ -2779,9 +2784,10 @@ fn draw_watch_history_block(
             );
 
             let hover_tint = match vm.theme {
-                ThemeMode::Dark => Color32::from_white_alpha(14),
-                ThemeMode::Light => Color32::from_black_alpha(10),
+                ThemeMode::Dark => pal.accent.gamma_multiply(0.14),
+                ThemeMode::Light => pal.accent.gamma_multiply(0.12),
             };
+            let selected_hover_tint = pal.accent.gamma_multiply(0.28);
             let placeholder_hint = match (vm.lang, vm.hide_unchanged, watch_state) {
                 (Language::Ru, true, _) => "Скрыто фильтром без изменений",
                 (Language::En, true, _) => "Filtered by unchanged toggle",
@@ -2830,23 +2836,31 @@ fn draw_watch_history_block(
                             HISTORY_COLUMNS,
                             HISTORY_TABLE_PARAMS,
                             p_style,
-                            |ui, col_idx, _spec| match col_idx {
-                                0 => {
-                                    ui.label(RichText::new("·").monospace().small().color(muted));
-                                }
-                                6 if vis_idx == visible_len => {
-                                    ui.add(
-                                        egui::Label::new(
-                                            RichText::new(placeholder_hint)
-                                                .small()
-                                                .italics()
-                                                .color(pal.text_muted),
-                                        )
-                                        .truncate(),
-                                    );
-                                }
-                                _ => {
-                                    ui.label(RichText::new("—").monospace().small().color(muted));
+                            |ui, col_idx, _spec| {
+                                ui.style_mut().interaction.selectable_labels = false;
+                                match col_idx {
+                                    0 => {
+                                        ui.label(
+                                            RichText::new("·").monospace().small().color(muted),
+                                        );
+                                    }
+                                    6 if vis_idx == visible_len => {
+                                        ui.add(
+                                            egui::Label::new(
+                                                RichText::new(placeholder_hint)
+                                                    .small()
+                                                    .italics()
+                                                    .color(pal.text_muted),
+                                            )
+                                            .truncate()
+                                            .selectable(false),
+                                        );
+                                    }
+                                    _ => {
+                                        ui.label(
+                                            RichText::new("—").monospace().small().color(muted),
+                                        );
+                                    }
                                 }
                             },
                         );
@@ -2859,8 +2873,8 @@ fn draw_watch_history_block(
                     let Some(rec) = state.history.get(idx) else {
                         continue;
                     };
-                    let is_selected = vm.selected_history_index == Some(idx)
-                        || (vm.selected_history_index.is_none() && idx == 0);
+                    let is_selected = vm.selected_history_sequence == Some(rec.sequence_no)
+                        || (vm.selected_history_sequence.is_none() && idx == 0);
                     let ts_label = if idx == 0 && state.history.is_record_unchanged(0) {
                         format!("{} =", rec.local_timestamp())
                     } else {
@@ -2877,7 +2891,7 @@ fn draw_watch_history_block(
                     };
 
                     let bg = if is_selected {
-                        pal.accent.gamma_multiply(0.18)
+                        pal.accent.gamma_multiply(0.20)
                     } else if vis_idx % 2 == 0 {
                         Color32::TRANSPARENT
                     } else {
@@ -2885,8 +2899,16 @@ fn draw_watch_history_block(
                     };
                     let r_style = RowStyle {
                         fill: bg,
-                        hover_fill: Some(hover_tint),
-                        stroke: Stroke::NONE,
+                        hover_fill: Some(if is_selected {
+                            selected_hover_tint
+                        } else {
+                            hover_tint
+                        }),
+                        stroke: if is_selected {
+                            Stroke::new(1.0_f32, pal.accent.gamma_multiply(0.55))
+                        } else {
+                            Stroke::NONE
+                        },
                         corner_radius: CornerRadius::ZERO,
                         v_margin: 1,
                         min_height: hist_row_height,
@@ -2899,85 +2921,106 @@ fn draw_watch_history_block(
                         HISTORY_COLUMNS,
                         HISTORY_TABLE_PARAMS,
                         r_style,
-                        |ui, col_idx, _spec| match col_idx {
-                            0 => {
-                                ui.add(
-                                    egui::Label::new(
-                                        RichText::new(rec.sequence_no.to_string())
-                                            .monospace()
-                                            .small(),
-                                    )
-                                    .truncate(),
-                                );
-                            }
-                            1 => {
-                                ui.add(
-                                    egui::Label::new(RichText::new(&ts_label).monospace().small())
-                                        .truncate(),
-                                );
-                            }
-                            2 => {
-                                ui.add(
-                                    egui::Label::new(
-                                        RichText::new(rec.process_status.as_str()).small(),
-                                    )
-                                    .truncate(),
-                                );
-                            }
-                            3 => {
-                                ui.add(
-                                    egui::Label::new(
-                                        RichText::new(rec.total_objects.to_string())
-                                            .monospace()
-                                            .small(),
-                                    )
-                                    .truncate(),
-                                );
-                            }
-                            4 => {
-                                ui.add(
-                                    egui::Label::new(
-                                        RichText::new(format!("{:+}", rec.delta_total_objects))
+                        |ui, col_idx, _spec| {
+                            ui.style_mut().interaction.selectable_labels = false;
+                            match col_idx {
+                                0 => {
+                                    ui.add(
+                                        egui::Label::new(
+                                            RichText::new(rec.sequence_no.to_string())
+                                                .monospace()
+                                                .small(),
+                                        )
+                                        .truncate()
+                                        .selectable(false),
+                                    );
+                                }
+                                1 => {
+                                    ui.add(
+                                        egui::Label::new(
+                                            RichText::new(&ts_label).monospace().small(),
+                                        )
+                                        .truncate()
+                                        .selectable(false),
+                                    );
+                                }
+                                2 => {
+                                    ui.add(
+                                        egui::Label::new(
+                                            RichText::new(rec.process_status.as_str()).small(),
+                                        )
+                                        .truncate()
+                                        .selectable(false),
+                                    );
+                                }
+                                3 => {
+                                    ui.add(
+                                        egui::Label::new(
+                                            RichText::new(rec.total_objects.to_string())
+                                                .monospace()
+                                                .small(),
+                                        )
+                                        .truncate()
+                                        .selectable(false),
+                                    );
+                                }
+                                4 => {
+                                    ui.add(
+                                        egui::Label::new(
+                                            RichText::new(format!(
+                                                "{:+}",
+                                                rec.delta_total_objects
+                                            ))
                                             .monospace()
                                             .small()
                                             .color(delta_color(rec.delta_total_objects, pal)),
-                                    )
-                                    .truncate(),
-                                );
-                            }
-                            5 => {
-                                ui.add(
-                                    egui::Label::new(
-                                        RichText::new(format_bytes_compact(
-                                            rec.total_estimated_bytes,
-                                        ))
-                                        .monospace()
-                                        .small(),
-                                    )
-                                    .truncate(),
-                                );
-                            }
-                            6 => {
-                                let lbl = ui.add(
-                                    egui::Label::new(
-                                        RichText::new(&events_text).small().color(pal.text_muted),
-                                    )
-                                    .truncate(),
-                                );
-                                if events_text != "—" {
-                                    lbl.on_hover_text(&events_text);
+                                        )
+                                        .truncate()
+                                        .selectable(false),
+                                    );
                                 }
+                                5 => {
+                                    ui.add(
+                                        egui::Label::new(
+                                            RichText::new(format_bytes_compact(
+                                                rec.total_estimated_bytes,
+                                            ))
+                                            .monospace()
+                                            .small(),
+                                        )
+                                        .truncate()
+                                        .selectable(false),
+                                    );
+                                }
+                                6 => {
+                                    let lbl = ui
+                                        .add(
+                                            egui::Label::new(
+                                                RichText::new(&events_text)
+                                                    .small()
+                                                    .color(pal.text_muted),
+                                            )
+                                            .truncate()
+                                            .selectable(false)
+                                            .sense(egui::Sense::hover()),
+                                        )
+                                        .on_hover_cursor(egui::CursorIcon::PointingHand);
+                                    if events_text != "—" {
+                                        lbl.on_hover_text(&events_text);
+                                    }
+                                }
+                                _ => {}
                             }
-                            _ => {}
                         },
                     )
-                    .interact(egui::Sense::click());
+                    .interact(egui::Sense::click())
+                    .on_hover_cursor(egui::CursorIcon::PointingHand);
 
                     if resp.clicked() {
                         if idx == 0 {
                             vm.return_to_live();
                         } else {
-                            vm.pin_history_index(idx, total_len);
+                            vm.pin_history_sequence(rec.sequence_no, &state.history);
                         }
                     }
                 }
@@ -5027,7 +5070,13 @@ fn draw_data_sources_section(
             {
                 toggle_collapsed_id(collapsed, "sys_data_sources");
             }
+            let popup_state_id = egui::Id::new("sys_source_summary_popup_state");
+            let popup_rect_id = egui::Id::new("sys_source_summary_popup_rect");
             if !expanded {
+                ui.ctx().data_mut(|d| {
+                    d.remove::<(usize, Rect, egui::Pos2, String, String)>(popup_state_id);
+                    d.remove::<Rect>(popup_rect_id);
+                });
                 return;
             }
             ui.add_space(4.0);
@@ -5087,13 +5136,11 @@ fn draw_data_sources_section(
                     .max(0.0),
             );
 
-            let popup_state_id = egui::Id::new("sys_source_summary_popup_state");
-            let popup_rect_id = egui::Id::new("sys_source_summary_popup_rect");
-            type SrcPopupState = (usize, Rect, String, String);
+            type SrcPopupState = (usize, Rect, egui::Pos2, String, String);
             let prev_state: Option<SrcPopupState> = ui.ctx().data(|d| d.get_temp(popup_state_id));
             let prev_popup_rect: Option<Rect> = ui.ctx().data(|d| d.get_temp(popup_rect_id));
             let pointer_pos = ui.input(|i| i.pointer.hover_pos());
-            let mut hovered_state: Option<SrcPopupState> = None;
+            let mut hovered_state: Option<(usize, Rect, String, String)> = None;
 
             for (row_idx, src) in filtered.iter().enumerate() {
                 let used = draw_table_row(
@@ -5156,9 +5203,15 @@ fn draw_data_sources_section(
                             } else {
                                 &src.summary
                             };
+                            let text = if src.is_truncated() {
+                                RichText::new(s).monospace().small().underline()
+                            } else {
+                                RichText::new(s).monospace().small()
+                            };
                             let lbl_resp = ui.add(
-                                egui::Label::new(RichText::new(s).monospace().small())
+                                egui::Label::new(text)
                                     .wrap()
+                                    .selectable(false)
                                     .sense(egui::Sense::hover()),
                             );
                             if src.is_truncated() && lbl_resp.hovered() {
@@ -5186,50 +5239,64 @@ fn draw_data_sources_section(
                 max_ov = max_ov.max((used - inner_w).max(0.0));
             }
 
-            let active_popup: Option<SrcPopupState> = if hovered_state.is_some() {
-                hovered_state
-            } else if let Some(prev) = prev_state {
-                let over_popup = prev_popup_rect
-                    .is_some_and(|r| pointer_pos.is_some_and(|p| r.expand(6.0).contains(p)));
+            let screen = ui.ctx().screen_rect();
+            let popup_w = (screen.width() / 3.0).clamp(260.0, (screen.width() - 24.0).max(260.0));
+            let popup_inner_w = (popup_w - 20.0).max(200.0);
+            let line_h = ui.text_style_height(&egui::TextStyle::Small).max(13.0);
+            let popup_max_h = (line_h * 10.5).clamp(120.0, (screen.height() - 96.0).max(120.0));
+
+            let over_prev_popup = prev_popup_rect
+                .is_some_and(|r| pointer_pos.is_some_and(|p| r.expand(10.0).contains(p)));
+            let active_popup: Option<SrcPopupState> = if let Some(prev) = prev_state {
                 let over_anchor = pointer_pos.is_some_and(|p| prev.1.expand(4.0).contains(p));
-                if over_popup || over_anchor {
+                if over_prev_popup || (prev_popup_rect.is_none() && over_anchor) {
                     Some(prev)
                 } else {
-                    None
+                    hovered_state.map(|(idx, anchor_rect, location, full_text)| {
+                        let pos = compute_source_hover_popup_pos(
+                            pointer_pos.unwrap_or(anchor_rect.center()),
+                            screen,
+                            popup_w,
+                            popup_max_h,
+                            line_h,
+                            &full_text,
+                        );
+                        (idx, anchor_rect, pos, location, full_text)
+                    })
                 }
             } else {
-                None
+                hovered_state.map(|(idx, anchor_rect, location, full_text)| {
+                    let pos = compute_source_hover_popup_pos(
+                        pointer_pos.unwrap_or(anchor_rect.center()),
+                        screen,
+                        popup_w,
+                        popup_max_h,
+                        line_h,
+                        &full_text,
+                    );
+                    (idx, anchor_rect, pos, location, full_text)
+                })
             };
 
-            if let Some((active_idx, anchor_rect, location, full_text)) = active_popup {
-                let screen = ui.ctx().screen_rect();
-                let max_popup_w = 560.0_f32.min((screen.width() - 24.0).max(200.0));
-                let popup_max_h = 320.0_f32.min((screen.height() - 48.0).max(120.0));
-                let popup_x = anchor_rect.left().clamp(
-                    screen.left() + 8.0,
-                    (screen.right() - max_popup_w - 8.0).max(screen.left() + 8.0),
-                );
-                let popup_y = if anchor_rect.bottom() + 4.0 + popup_max_h <= screen.bottom() - 8.0 {
-                    anchor_rect.bottom() + 4.0
-                } else {
-                    (anchor_rect.top() - popup_max_h - 4.0).max(screen.top() + 8.0)
-                };
+            if let Some((active_idx, anchor_rect, popup_pos, location, full_text)) = active_popup {
                 let area_resp = egui::Area::new(egui::Id::new("sys_source_summary_popup"))
                     .order(egui::Order::Foreground)
-                    .fixed_pos(egui::pos2(popup_x, popup_y))
+                    .fixed_pos(popup_pos)
                     .show(ui.ctx(), |ui| {
                         Frame::popup(ui.style())
                             .fill(pal.bg_card)
-                            .stroke(Stroke::new(1.0_f32, pal.border))
+                            .stroke(Stroke::new(1.2_f32, pal.accent.gamma_multiply(0.7)))
                             .inner_margin(egui::Margin::same(10))
                             .show(ui, |ui| {
-                                ui.set_max_width(max_popup_w);
+                                ui.set_min_width(popup_inner_w);
+                                ui.set_max_width(popup_inner_w);
                                 ui.horizontal(|ui| {
                                     ui.add(
                                         egui::Label::new(
                                             RichText::new(&location).monospace().small().strong(),
                                         )
-                                        .wrap(),
+                                        .wrap()
+                                        .selectable(false),
                                     );
                                     let copy_lbl = match lang {
                                         Language::Ru => "Коп.",
@@ -5244,7 +5311,11 @@ fn draw_data_sources_section(
                                     .id_salt(("sys_source_full_scroll", active_idx))
                                     .max_height(popup_max_h)
                                     .auto_shrink([false, true])
+                                    .scroll_bar_visibility(
+                                        egui::scroll_area::ScrollBarVisibility::VisibleWhenNeeded,
+                                    )
                                     .show(ui, |ui| {
+                                        ui.set_max_width((popup_inner_w - 14.0).max(160.0));
                                         ui.add(
                                             egui::Label::new(
                                                 RichText::new(&full_text).monospace().small(),
@@ -5263,7 +5334,7 @@ fn draw_data_sources_section(
                 ui.ctx().data_mut(|d| {
                     d.insert_temp(
                         popup_state_id,
-                        (active_idx, anchor_rect, location, full_text),
+                        (active_idx, anchor_rect, popup_pos, location, full_text),
                     )
                 });
                 ui.ctx()
@@ -5277,6 +5348,26 @@ fn draw_data_sources_section(
         });
     max_ov = max_ov.max((resp.response.rect.width() - outer_w).max(0.0));
     max_ov
+}
+
+fn compute_source_hover_popup_pos(
+    pointer_pos: egui::Pos2,
+    screen: Rect,
+    popup_w: f32,
+    scroll_max_h: f32,
+    line_h: f32,
+    full_text: &str,
+) -> egui::Pos2 {
+    let est_lines = full_text.lines().count().clamp(1, 10) as f32;
+    let est_total_h = (est_lines * line_h + 56.0).min(scroll_max_h + 56.0);
+    let min_x = screen.left() + 8.0;
+    let max_x = (screen.right() - popup_w - 8.0).max(min_x);
+    let min_y = screen.top() + 8.0;
+    let max_y = (screen.bottom() - est_total_h - 8.0).max(min_y);
+    // Anchor directly under the pointer (slight inset so cursor starts inside the popup frame).
+    let x = (pointer_pos.x - 20.0).clamp(min_x, max_x);
+    let y = (pointer_pos.y - 14.0).clamp(min_y, max_y);
+    egui::pos2(x, y)
 }
 
 #[allow(clippy::too_many_arguments)]
@@ -6933,6 +7024,47 @@ mod layout_tests {
                     vm.layout_diag.last_table_overflow_pt()
                 );
             }
+        }
+    }
+
+    #[test]
+    fn source_hover_popup_stays_under_pointer_and_clamped_to_screen() {
+        let screen = Rect::from_min_max(egui::pos2(0.0, 0.0), egui::pos2(1200.0, 800.0));
+        let popup_w = screen.width() / 3.0;
+        let line_h = 14.0;
+        let scroll_max_h = line_h * 10.5;
+        let long_text = (0..30)
+            .map(|i| format!("line {i}: value"))
+            .collect::<Vec<_>>()
+            .join("\n");
+
+        for pointer in [
+            egui::pos2(500.0, 400.0),
+            egui::pos2(1180.0, 780.0),
+            egui::pos2(10.0, 10.0),
+        ] {
+            let pos = compute_source_hover_popup_pos(
+                pointer,
+                screen,
+                popup_w,
+                scroll_max_h,
+                line_h,
+                &long_text,
+            );
+            let est_h = scroll_max_h + 56.0;
+            let rect = Rect::from_min_size(pos, egui::vec2(popup_w, est_h));
+            assert!(
+                rect.left() >= screen.left() && rect.right() <= screen.right(),
+                "popup x out of bounds for {pointer:?}: {rect:?}"
+            );
+            assert!(
+                rect.top() >= screen.top() && rect.bottom() <= screen.bottom(),
+                "popup y out of bounds for {pointer:?}: {rect:?}"
+            );
+            assert!(
+                rect.contains(pointer),
+                "popup must open under pointer {pointer:?}: {rect:?}"
+            );
         }
     }
 }

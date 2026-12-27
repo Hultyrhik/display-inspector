@@ -210,22 +210,20 @@ impl GuiApp {
                     if entered {
                         self.vm.hide_unchanged = false;
                         self.vm.confirm_purge_unchanged = false;
+                        self.vm.return_to_live();
                         if let Ok(guard) = self.worker.shared().lock() {
                             self.vm.enable_default_resource_series(&guard.history);
                         }
+                    } else if let Ok(guard) = self.worker.shared().lock() {
+                        // Drop pin if the record was evicted from the ring buffer.
+                        self.vm.remap_selection_after_purge(&guard.history);
                     }
                 }
                 WorkerEvent::HistoryPurged { generation, report } => {
                     self.vm.last_history_generation = generation;
                     self.vm.confirm_purge_unchanged = false;
                     let max_records = if let Ok(guard) = self.worker.shared().lock() {
-                        let prev_seq = self
-                            .vm
-                            .selected_history_index
-                            .and_then(|i| guard.history.get(i))
-                            .map(|r| r.sequence_no);
-                        self.vm
-                            .remap_selection_after_purge(&guard.history, prev_seq);
+                        self.vm.remap_selection_after_purge(&guard.history);
                         guard.history.max_records()
                     } else {
                         display_inspector_core::DEFAULT_MAX_RECORDS
@@ -297,7 +295,7 @@ impl GuiApp {
                     result,
                 } => {
                     self.vm.last_history_generation = generation;
-                    self.vm.selected_history_index = None;
+                    self.vm.selected_history_sequence = None;
                     self.vm.visual = visual_vm::VisualTabState::default();
                     match result {
                         Ok(count) => {
@@ -342,7 +340,7 @@ impl GuiApp {
                     .lock()
                     .is_ok_and(|g| matches!(g.mode, SessionMode::AppWatch { .. }));
                 if in_watch {
-                    self.vm.selected_history_index = None;
+                    self.vm.selected_history_sequence = None;
                     self.vm.hide_unchanged = false;
                     self.vm.confirm_purge_unchanged = false;
                     self.vm.watch_sub_tab = viewmodel::AppWatchSubTab::Overview;

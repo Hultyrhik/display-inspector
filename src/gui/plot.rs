@@ -54,7 +54,7 @@ impl PlotCache {
     }
 }
 
-/// Renders the interactive multi-series chart and returns `Some(history_index)` if the user clicked a point.
+/// Renders the interactive multi-series chart and returns `Some(sequence_no)` if the user clicked a point.
 ///
 /// When `baseline_marker` is `Some((seq_opt, base_total_objects))`, draws a vertical dashed line at
 /// the baseline capture sequence and a horizontal dashed line at the baseline total objects level.
@@ -64,12 +64,12 @@ pub fn draw_multi_series_plot(
     history: &HistoryBuffer,
     generation: u64,
     enabled: &BTreeSet<ChartSeriesKey>,
-    pinned_history_index: Option<usize>,
+    pinned_sequence: Option<u64>,
     baseline_marker: Option<(Option<u64>, u64)>,
     lang: Language,
     pal: Palette,
     cache: &mut PlotCache,
-) -> Option<usize> {
+) -> Option<u64> {
     let desired_height = 220.0_f32;
     let available_width = ui.available_width().max(160.0);
     let (rect, response) = ui.allocate_exact_size(
@@ -262,10 +262,13 @@ pub fn draw_multi_series_plot(
         }
     }
 
-    // Pinned historical snapshot marker.
-    if let Some(pinned_idx) = pinned_history_index {
-        if let Some(rec) = history.get(pinned_idx) {
-            let x = to_screen(rec.sequence_no, y_min).x;
+    // Pinned historical snapshot marker (anchored by immutable sequence_no).
+    if let Some(pinned_seq) = pinned_sequence {
+        if history.find_index_by_sequence(pinned_seq).is_some()
+            && pinned_seq >= min_seq
+            && pinned_seq <= max_seq
+        {
+            let x = to_screen(pinned_seq, y_min).x;
             painter.line_segment(
                 [
                     Pos2::new(x, plot_rect.top()),
@@ -292,7 +295,7 @@ pub fn draw_multi_series_plot(
     }
 
     // Interactive hover crosshair & tooltip + click-to-pin.
-    let mut clicked_history_index = None;
+    let mut clicked_sequence = None;
     if let Some(hover_pos) = response.hover_pos() {
         if plot_rect.contains(hover_pos) {
             let rel_x = ((hover_pos.x - plot_rect.left()) / plot_rect.width()).clamp(0.0, 1.0);
@@ -359,11 +362,11 @@ pub fn draw_multi_series_plot(
                 );
 
                 if response.clicked() {
-                    clicked_history_index = Some(anchor_pt.history_index);
+                    clicked_sequence = Some(anchor_pt.sequence_no);
                 }
             }
         }
     }
 
-    clicked_history_index
+    clicked_sequence
 }
